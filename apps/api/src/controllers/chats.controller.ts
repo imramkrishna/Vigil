@@ -45,7 +45,6 @@ export async function createChatController(req: Request, res: Response) {
       mode,
       title,
     });
-
     res.status(201).json({ conversation });
   } catch (error) {
     const message =

@@ -23,6 +23,7 @@ This folder holds Vigil's design specifications: what each subsystem does, why i
 | **[10](./10-local-dev-testing-and-ci.md)** | Foundation | Planned (high priority) | `.env.example`, Docker Compose, seed data, shared types, Vitest, tenant isolation test, GitHub Actions CI. |
 | **[11](./11-integrations-roadmap.md)** | Integrations | Planned | Slack status and approvals, PagerDuty/Alertmanager auto-incidents, approval watchdog, GitHub App. |
 | **[12](./12-multi-cloud-integrations-and-live-logs.md)** | Multi-cloud logs & DB design | Planned (active focus) | Cons of current log/credential design, consistent 3-table schema (`org_integrations`, `ops_services`, `ops_service_logs`), zero-secret GCP/AWS IAM delegation, AES-256-GCM encryption, unified adapters (`getLiveLogs`, `getLogsByTimestamp`) across Cloud Run, GCP VM, Lambda, EC2, Render, Vercel & VPS, and 4-phase rollout. |
+| **[13](./13-gcp-keyless-impersonation.md)** | GCP keyless access | Planned | Datadog-style GCP access: Vigil base SA → per-org principal → customer SA impersonation. No stored keys, closes cross-tenant access, includes a click-by-click Google Cloud Console guide. |
 
 ### Recommended order
 **02 → 10 → 07 → 05 → 06 → 03 / 04 / 08 / 09 → 11.** The reasoning is in [Spec 00, section 3](./00-repo-review-and-known-issues.md).
