@@ -92,38 +92,6 @@ export function decryptSecret(payload: string, overrideKey?: string): string {
   return decrypted.toString("utf8");
 }
 
-/**
- * Generates a one-time push ingest token for generic Linux VPS / Log Drains.
- * Only the SHA-256 hash is stored in Postgres; raw token is shown once to the operator.
- */
-export function generateIngestToken(): {
-  rawToken: string;
-  tokenHash: string;
-  tokenPrefix: string;
-} {
-  const random = crypto.randomBytes(24).toString("base64url");
-  const rawToken = `vgl_ing_${random}`;
-  return {
-    rawToken,
-    tokenHash: hashIngestToken(rawToken),
-    tokenPrefix: rawToken.slice(0, 14),
-  };
-}
-
-export function hashIngestToken(rawToken: string): string {
-  return crypto.createHash("sha256").update(rawToken, "utf8").digest("hex");
-}
-
-export function verifyIngestToken(
-  rawToken: string,
-  storedHash: string
-): boolean {
-  const candidate = Buffer.from(hashIngestToken(rawToken), "hex");
-  const expected = Buffer.from(storedHash, "hex");
-  if (candidate.length !== expected.length) return false;
-  return crypto.timingSafeEqual(candidate, expected);
-}
-
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   // PEM private key blocks
   [
@@ -143,7 +111,6 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   // OpenAI / OpenRouter / Stripe / Render style secret keys
   [/\b(?:sk|pk|rk)_(?:live|test|or|proj)?[-_A-Za-z0-9]{16,}\b/g, "[REDACTED_API_KEY]"],
   [/\brnd_[A-Za-z0-9]{16,}\b/g, "[REDACTED_RENDER_KEY]"],
-  [/\bvgl_ing_[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_INGEST_KEY]"],
   // Generic key=value / "secret": "..." patterns (supports quoted JSON keys and unquoted k=v)
   [
     /((?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key)["']?\s*[:=]\s*["']?)([^"'\s,&;}]{6,})/gi,
@@ -167,4 +134,31 @@ export function redactLogMessage(
     return `${clean.slice(0, maxChars)}…[truncated]`;
   }
   return clean;
+}
+
+/** Field names whose values are always hidden, whatever they contain. */
+const SECRET_FIELD_NAME =
+  /password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential/i;
+
+/**
+ * Redacts structured log fields (such as a JSON payload) before they reach the UI
+ * or an LLM: values under secret-looking names are hidden, and every string goes
+ * through `redactLogMessage`.
+ */
+export function redactLogFields(
+  fields: Record<string, unknown>
+): Record<string, unknown> {
+  return redactValue(fields) as Record<string, unknown>;
+}
+
+function redactValue(value: unknown, fieldName = ""): unknown {
+  if (SECRET_FIELD_NAME.test(fieldName)) return "[REDACTED]";
+  if (typeof value === "string") return redactLogMessage(value);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [name, redactValue(item, name)])
+    );
+  }
+  return value;
 }

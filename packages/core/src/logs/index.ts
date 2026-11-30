@@ -1,400 +1,152 @@
-import type { DeploymentPlatform, OrgIntegration, PlatformConfig } from "../db";
+import type { OrgIntegration, PlatformConfig } from "../db";
+import { InvalidInputError } from "../errors";
 import {
   decryptIntegrationSecret,
-  findDefaultOrgIntegrationForProvider,
+  findDefaultOrgIntegration,
   getOrgIntegrationWithSecret,
   updateOrgIntegrationStatus,
+  type PublicOrgIntegration,
 } from "../integrations";
-import { redactLogMessage } from "../security";
-import { getRecentDeploys, getServiceByName } from "../services";
-import { awsAdapter } from "./adapters/aws.adapter";
-import { gcpAdapter } from "./adapters/gcp.adapter";
-import { renderAdapter } from "./adapters/render.adapter";
-import { vercelAdapter } from "./adapters/vercel.adapter";
-import { vpsAdapter } from "./adapters/vps.adapter";
-import {
-  platformToProvider,
-  ProviderAuthError,
-  type AdapterQueryOptions,
-  type FetchLiveLogsParams,
-  type FetchLogsParams,
-  type LiveLogsQuery,
-  type LogEntry,
-  type LogLevel,
-  type LogProviderAdapter,
-  type TestConnectionResult,
-  type TimestampLogsQuery,
-} from "./types";
+import { getServiceByName } from "../services";
+import { checkGcpAccess, parseGcpTarget, queryGcpLogs } from "./gcp";
+import type { ConnectionTestResult, LogEntry, LogLevel } from "./types";
 
 export * from "./types";
-export { formatGcpLogEntry, buildGcpLoggingFilter } from "./adapters/gcp.adapter";
+export { parseGcpTarget } from "./gcp";
 
-const ADAPTERS: Record<string, LogProviderAdapter> = {
-  gcp: gcpAdapter,
-  aws: awsAdapter,
-  render: renderAdapter,
-  vercel: vercelAdapter,
-  vps: vpsAdapter,
-  custom: vpsAdapter,
-};
+/** With no start time, a query covers the last 5 minutes (a live tail). */
+const TAIL_WINDOW_MS = 5 * 60_000;
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 100;
 
-async function resolveIntegrationForService(
-  orgId: string,
-  platform: DeploymentPlatform | null | undefined,
-  integrationId: string | null | undefined
-): Promise<{ integration: OrgIntegration | null; decryptedSecret: string | null }> {
-  let integration: OrgIntegration | null = null;
-
-  if (integrationId) {
-    integration = await getOrgIntegrationWithSecret(orgId, integrationId);
-  } else {
-    const provider = platformToProvider(platform);
-    if (provider && provider !== "custom") {
-      integration = await findDefaultOrgIntegrationForProvider(orgId, provider);
-    }
-  }
-
-  const decryptedSecret = integration
-    ? decryptIntegrationSecret(integration)
-    : null;
-
-  return { integration, decryptedSecret };
-}
-
-async function dispatchServiceLogs(params: {
+export interface ServiceLogsQuery {
   orgId: string;
-  service?: string;
+  /** Registered service name (exact, case-insensitive). */
+  service: string;
+  /** Defaults to 5 minutes before `end`. */
+  start?: Date;
+  /** Defaults to now. */
+  end?: Date;
   level?: LogLevel;
   keyword?: string;
-  startTimeMs: number;
-  endTimeMs: number;
-  limit: number;
-  liveTail: boolean;
-}): Promise<LogEntry[]> {
-  if (params.service?.trim()) {
-    const matched = await getServiceByName(params.orgId, params.service);
-    const target = matched[0];
+  /** 1–100, default 50. */
+  limit?: number;
+}
 
-    if (target?.platform) {
-      const provider = platformToProvider(target.platform);
-      const adapter = provider ? ADAPTERS[provider] : undefined;
-
-      if (adapter) {
-        const { integration, decryptedSecret } =
-          await resolveIntegrationForService(
-            params.orgId,
-            target.platform,
-            target.integrationId
-          );
-
-        const opts: AdapterQueryOptions = {
-          orgId: params.orgId,
-          serviceId: target.id,
-          serviceName: target.name,
-          platform: target.platform,
-          logUrl:
-            target.logUrl ??
-            (target.platformConfig as { logUrl?: string } | null)?.logUrl,
-          platformConfig: target.platformConfig,
-          integration,
-          decryptedSecret,
-          startTimeMs: params.startTimeMs,
-          endTimeMs: params.endTimeMs,
-          level: params.level,
-          keyword: params.keyword,
-          limit: params.limit,
-        };
-
-        try {
-          return params.liveTail
-            ? await adapter.getLiveLogs(opts)
-            : await adapter.getLogsByTimestamp(opts);
-        } catch (err) {
-          if (err instanceof ProviderAuthError && integration) {
-            await updateOrgIntegrationStatus({
-              orgId: params.orgId,
-              integrationId: integration.id,
-              status: "error",
-              lastError: err.message,
-            }).catch(() => {});
-          }
-          throw err;
-        }
-      }
-    }
+/** Reads a registered service's logs from Google Cloud Logging, newest first. */
+export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntry[]> {
+  const end = query.end ?? new Date();
+  const start = query.start ?? new Date(end.getTime() - TAIL_WINDOW_MS);
+  if (!isValidDate(start) || !isValidDate(end) || start > end) {
+    throw new InvalidInputError("startTime and endTime must be valid timestamps, with startTime first.");
   }
 
-  return buildCorrelatedLogs(params.orgId, {
-    service: params.service,
-    level: params.level,
-    keyword: params.keyword,
-    limit: params.limit,
-    liveTail: params.liveTail,
-  });
-}
+  const service = await findService(query.orgId, query.service);
+  const target = parseGcpTarget(service.platform, service.platformConfig);
+  const keyJson = await loadServiceAccountKey(query.orgId, service.integrationId);
 
-export async function getLiveLogs(query: LiveLogsQuery): Promise<LogEntry[]> {
-  const limit = Math.min(Math.max(query.lines ?? 30, 1), 100);
-  const now = Date.now();
-  return dispatchServiceLogs({
-    orgId: query.orgId,
-    service: query.service,
+  return queryGcpLogs(keyJson, target, {
+    start,
+    end,
     level: query.level,
-    keyword: query.keyword,
-    startTimeMs: now - 5 * 60_000,
-    endTimeMs: now,
-    limit,
-    liveTail: true,
+    keyword: query.keyword?.trim() || undefined,
+    limit: clampLimit(query.limit),
   });
 }
 
-export async function getLogsByTimestamp(
-  query: TimestampLogsQuery
-): Promise<LogEntry[]> {
-  const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
-  const startMs =
-    query.startTime instanceof Date
-      ? query.startTime.getTime()
-      : Date.parse(query.startTime);
-  const endMs = query.endTime
-    ? query.endTime instanceof Date
-      ? query.endTime.getTime()
-      : Date.parse(query.endTime)
-    : Date.now();
-
-  if (Number.isNaN(startMs) || Number.isNaN(endMs) || startMs > endMs) {
-    throw new Error("Invalid startTime or endTime range.");
-  }
-
-  return dispatchServiceLogs({
-    orgId: query.orgId,
-    service: query.service,
-    level: query.level,
-    keyword: query.keyword,
-    startTimeMs: startMs,
-    endTimeMs: endMs,
-    limit,
-    liveTail: false,
-  });
-}
-
-export async function fetchLogs(params: FetchLogsParams): Promise<LogEntry[]> {
-  const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
-  const sinceMinutes = params.sinceMinutes ?? 60;
-  const now = Date.now();
-  return dispatchServiceLogs({
-    orgId: params.orgId,
-    service: params.service,
-    level: params.level,
-    keyword: params.keyword,
-    startTimeMs: now - sinceMinutes * 60_000,
-    endTimeMs: now,
-    limit,
-    liveTail: false,
-  });
-}
-
-export async function fetchLiveLogs(
-  params: FetchLiveLogsParams
-): Promise<LogEntry[]> {
-  const limit = Math.min(Math.max(params.lines ?? 20, 1), 100);
-  const now = Date.now();
-  return dispatchServiceLogs({
-    orgId: params.orgId,
-    service: params.service,
-    level: params.level,
-    startTimeMs: now - 5 * 60_000,
-    endTimeMs: now,
-    limit,
-    liveTail: true,
-  });
-}
-
-export async function testServiceLogsConnection(
+/** "Test connection" in the Add service dialog: reads the last hour of logs for unsaved settings. */
+export async function testServiceConnection(
   orgId: string,
-  params: {
-    name?: string;
-    platform: DeploymentPlatform;
-    integrationId?: string | null;
-    logUrl?: string;
-    platformConfig?: PlatformConfig | Record<string, unknown> | null;
-  }
-): Promise<TestConnectionResult> {
-  const provider = platformToProvider(params.platform);
-  const adapter = provider ? ADAPTERS[provider] : undefined;
-  if (!adapter) {
-    return {
-      ok: false,
-      provider: "custom",
-      message: `Unsupported platform "${params.platform}".`,
-    };
-  }
+  integrationId: string | null,
+  target: PlatformConfig
+): Promise<ConnectionTestResult> {
+  return toTestResult(async () => {
+    const keyJson = await loadServiceAccountKey(orgId, integrationId);
+    const end = new Date();
+    const start = new Date(end.getTime() - 60 * 60_000);
+    const entries = await queryGcpLogs(keyJson, target, { start, end, limit: 1 });
 
-  let integration: OrgIntegration | null = null;
-  let decryptedSecret: string | null = null;
-  try {
-    const resolved = await resolveIntegrationForService(
-      orgId,
-      params.platform,
-      params.integrationId
-    );
-    integration = resolved.integration;
-    decryptedSecret = resolved.decryptedSecret;
-  } catch (err) {
-    return {
-      ok: false,
-      provider: adapter.provider,
-      authError: true,
-      message:
-        err instanceof Error
-          ? err.message
-          : "Failed to decrypt integration credentials.",
-    };
-  }
-
-  const result = await adapter.testConnection({
-    orgId,
-    serviceName: params.name?.trim() || "test-service",
-    platform: params.platform,
-    logUrl: params.logUrl,
-    platformConfig: params.platformConfig,
-    integration,
-    decryptedSecret,
+    if (entries.length > 0) return "Connected. Found recent logs for this service.";
+    const fields = target.platform === "cloud_run" ? "service name and region" : "instance name and zone";
+    return `Connected, but there are no logs in the last hour. Check the ${fields}.`;
   });
-
-  if (integration) {
-    await updateOrgIntegrationStatus({
-      orgId,
-      integrationId: integration.id,
-      status: result.ok ? "connected" : "error",
-      lastError: result.ok ? null : result.message,
-    }).catch(() => {});
-  }
-
-  return result;
 }
 
+/** "Test" on a saved GCP connection: checks its key can read logs in its project, and records the result. */
 export async function testIntegrationConnection(
   orgId: string,
   integrationId: string
-): Promise<TestConnectionResult> {
-  const integration = await getOrgIntegrationWithSecret(orgId, integrationId);
-  if (!integration) {
-    return {
-      ok: false,
-      provider: "custom",
-      message: "Integration not found.",
-    };
+): Promise<{ result: ConnectionTestResult; integration: PublicOrgIntegration | null }> {
+  const row = await getOrgIntegrationWithSecret(orgId, integrationId);
+  if (!row) {
+    return { result: { ok: false, message: "GCP connection not found." }, integration: null };
   }
 
-  const adapter = ADAPTERS[integration.provider];
-  if (!adapter) {
-    return {
-      ok: false,
-      provider: integration.provider,
-      message: `Unsupported provider "${integration.provider}".`,
-    };
-  }
-
-  const platformByProvider: Record<string, DeploymentPlatform> = {
-    gcp: "cloud_run",
-    aws: "aws_lambda",
-    render: "render",
-    vercel: "vercel",
-    vps: "vps",
-  };
-
-  let decryptedSecret: string | null = null;
-  try {
-    decryptedSecret = decryptIntegrationSecret(integration);
-  } catch (err) {
-    const msg =
-      err instanceof Error ? err.message : "Failed to decrypt integration secret.";
-    await updateOrgIntegrationStatus({
-      orgId,
-      integrationId: integration.id,
-      status: "error",
-      lastError: msg,
-    });
-    return {
-      ok: false,
-      provider: integration.provider,
-      authError: true,
-      message: msg,
-    };
-  }
-
-  const result = await adapter.testConnection({
-    orgId,
-    serviceName: integration.name,
-    platform: platformByProvider[integration.provider] ?? "custom",
-    platformConfig: integration.publicConfig,
-    integration,
-    decryptedSecret,
+  const projectId = String(row.publicConfig.projectId ?? "");
+  const result = await toTestResult(async () => {
+    await checkGcpAccess(requireKey(row), projectId);
+    return `Connected. The key can read logs in project "${projectId}".`;
   });
 
-  await updateOrgIntegrationStatus({
+  const integration = await updateOrgIntegrationStatus({
     orgId,
-    integrationId: integration.id,
+    integrationId,
     status: result.ok ? "connected" : "error",
     lastError: result.ok ? null : result.message,
   });
-
-  return result;
+  return { result, integration };
 }
 
-async function buildCorrelatedLogs(
-  orgId: string,
-  opts: {
-    service?: string;
-    level?: LogLevel;
-    keyword?: string;
-    limit: number;
-    liveTail?: boolean;
+// ─── Helpers ─────────────────────────────────────────────────────────
+
+/** The service with exactly this name, or an error that lists similar names. */
+async function findService(orgId: string, name: string) {
+  const candidates = await getServiceByName(orgId, name);
+  const wanted = name.trim().toLowerCase();
+  const service = candidates.find((candidate) => candidate.name.toLowerCase() === wanted);
+  if (service) return service;
+
+  const similar = candidates.map((candidate) => candidate.name).join(", ");
+  throw new InvalidInputError(
+    similar ? `Service "${name}" not found. Similar services: ${similar}.` : `Service "${name}" not found.`
+  );
+}
+
+/** The decrypted key of the service's GCP connection, or of the org's default one. */
+async function loadServiceAccountKey(orgId: string, integrationId: string | null): Promise<string> {
+  const integration = integrationId
+    ? await getOrgIntegrationWithSecret(orgId, integrationId)
+    : await findDefaultOrgIntegration(orgId);
+  if (!integration) {
+    throw new InvalidInputError("No GCP connection found. Add a service account key in Settings → Integrations.");
   }
-): Promise<LogEntry[]> {
-  const deploys = await getRecentDeploys(orgId, opts.service, 5);
+  return requireKey(integration);
+}
 
-  const now = Date.now();
-  const entries: LogEntry[] = [];
-
-  for (const [idx, deploy] of deploys.entries()) {
-    const level: LogLevel =
-      deploy.status === "failed"
-        ? "error"
-        : deploy.status === "rolled_back"
-          ? "warn"
-          : "info";
-
-    entries.push({
-      id: `log-deploy-${deploy.id}`,
-      timestamp: opts.liveTail
-        ? new Date(now - idx * 4_000).toISOString()
-        : deploy.deployedAt.toISOString(),
-      service: deploy.service,
-      level,
-      message: redactLogMessage(
-        `Deploy sha=${deploy.sha} status=${deploy.status} by ${deploy.author ?? "ci"}`
-      ),
-      traceId: `tr-${deploy.sha.slice(0, 8)}`,
-      metadata: {
-        sha: deploy.sha,
-        status: deploy.status,
-        configDiff: deploy.configDiff ?? {},
-      },
-    });
+function requireKey(integration: OrgIntegration): string {
+  const key = decryptIntegrationSecret(integration);
+  if (!key) {
+    throw new InvalidInputError(
+      `GCP connection "${integration.name}" has no service account key. Delete it and add it again with a JSON key.`
+    );
   }
+  return key;
+}
 
-  return entries
-    .filter((entry) => {
-      if (opts.level && entry.level !== opts.level) return false;
-      if (
-        opts.keyword &&
-        !entry.message.toLowerCase().includes(opts.keyword.toLowerCase())
-      ) {
-        return false;
-      }
-      return true;
-    })
-    .slice(0, opts.limit);
+/** Runs a check; its return value is the success message, and a thrown error the failure message. */
+async function toTestResult(check: () => Promise<string>): Promise<ConnectionTestResult> {
+  try {
+    return { ok: true, message: await check() };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function clampLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.trunc(limit), 1), MAX_LIMIT);
+}
+
+function isValidDate(date: Date): boolean {
+  return !Number.isNaN(date.getTime());
 }

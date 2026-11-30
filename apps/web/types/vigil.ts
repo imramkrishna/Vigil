@@ -1,32 +1,14 @@
 export type Mode = "incident";
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type Confidence = "high" | "medium" | "low";
-export type DeploymentPlatform =
-  | "cloud_run"
-  | "gcp_vm"
-  | "aws_lambda"
-  | "aws_ec2"
-  | "render"
-  | "vercel"
-  | "vps"
-  | "custom";
-
-export type IntegrationProvider = "gcp" | "aws" | "render" | "vercel" | "vps";
-export type IntegrationAuthMethod =
-  | "iam_delegation"
-  | "sts_assume_role"
-  | "service_account_json"
-  | "api_key"
-  | "ingest_token";
+export type DeploymentPlatform = "cloud_run" | "gcp_vm";
 export type IntegrationStatus = "pending" | "connected" | "error";
 
+/** A saved GCP connection. The service account key itself is never returned by the API. */
 export interface OrgIntegrationRow {
   id: string;
-  orgId: string;
-  provider: IntegrationProvider;
   name: string;
-  authMethod: IntegrationAuthMethod;
-  publicConfig: Record<string, unknown>;
+  publicConfig: { projectId?: string; clientEmail?: string };
   status: IntegrationStatus;
   lastVerifiedAt: string | null;
   lastError: string | null;
@@ -88,6 +70,5 @@ export interface ServiceRegistrationPayload {
   repoUrl: string;
   githubBranch: string;
   platform: DeploymentPlatform;
-  logUrl: string;
   platformConfig: Record<string, string>;
 }

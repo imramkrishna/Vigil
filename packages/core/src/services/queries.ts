@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike } from "drizzle-orm";
+import { and, desc, eq, ilike, sql } from "drizzle-orm";
 import {
   account,
   members,
@@ -6,9 +6,9 @@ import {
   opsServices,
   orgIntegrations,
   withOrgContext,
-  type DeploymentPlatform,
   type PlatformConfig,
 } from "../db";
+import { InvalidInputError } from "../errors";
 
 export async function getOrgGitHubToken(
   orgId: string
@@ -31,7 +31,9 @@ export async function getOrgGitHubToken(
   }
 }
 
+/** Up to 5 services whose name contains `serviceName` (case-insensitive), exact match first. */
 export async function getServiceByName(orgId: string, serviceName: string) {
+  const name = serviceName.trim();
   return withOrgContext(orgId, async (tx) => {
     return tx
       .select()
@@ -39,9 +41,10 @@ export async function getServiceByName(orgId: string, serviceName: string) {
       .where(
         and(
           eq(opsServices.orgId, orgId),
-          ilike(opsServices.name, `%${serviceName.trim()}%`)
+          ilike(opsServices.name, `%${name}%`)
         )
       )
+      .orderBy(desc(sql`lower(${opsServices.name}) = lower(${name})`), opsServices.name)
       .limit(5);
   });
 }
@@ -87,16 +90,14 @@ export async function listOpsServices(orgId: string) {
 
 export async function upsertOpsService(params: {
   orgId: string;
-  integrationId?: string | null;
+  integrationId: string | null;
   name: string;
   tier?: number;
   owner?: string;
   slackChannel?: string;
   repoUrl?: string;
   githubBranch?: string;
-  platform?: DeploymentPlatform;
-  logUrl?: string;
-  platformConfig?: PlatformConfig;
+  platformConfig: PlatformConfig;
 }) {
   return withOrgContext(params.orgId, async (tx) => {
     if (params.integrationId) {
@@ -112,40 +113,29 @@ export async function upsertOpsService(params: {
         .limit(1);
 
       if (!owned) {
-        throw new Error(
+        throw new InvalidInputError(
           "Invalid integrationId: integration not found in this organization."
         );
       }
     }
 
+    const fields = {
+      integrationId: params.integrationId,
+      tier: params.tier ?? 1,
+      owner: params.owner ?? null,
+      slackChannel: params.slackChannel ?? null,
+      repoUrl: params.repoUrl ?? null,
+      githubBranch: params.githubBranch ?? "main",
+      platform: params.platformConfig.platform,
+      platformConfig: params.platformConfig,
+    };
+
     const [row] = await tx
       .insert(opsServices)
-      .values({
-        orgId: params.orgId,
-        integrationId: params.integrationId ?? null,
-        name: params.name.trim(),
-        tier: params.tier ?? 1,
-        owner: params.owner ?? null,
-        slackChannel: params.slackChannel ?? null,
-        repoUrl: params.repoUrl ?? null,
-        githubBranch: params.githubBranch ?? "main",
-        platform: params.platform ?? null,
-        logUrl: params.logUrl ?? null,
-        platformConfig: params.platformConfig ?? null,
-      })
+      .values({ orgId: params.orgId, name: params.name.trim(), ...fields })
       .onConflictDoUpdate({
         target: [opsServices.orgId, opsServices.name],
-        set: {
-          integrationId: params.integrationId ?? null,
-          tier: params.tier ?? 1,
-          owner: params.owner ?? null,
-          slackChannel: params.slackChannel ?? null,
-          repoUrl: params.repoUrl ?? null,
-          githubBranch: params.githubBranch ?? "main",
-          platform: params.platform ?? null,
-          logUrl: params.logUrl ?? null,
-          platformConfig: params.platformConfig ?? null,
-        },
+        set: fields,
       })
       .returning();
     return row!;

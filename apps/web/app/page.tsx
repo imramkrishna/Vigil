@@ -50,13 +50,13 @@ const COMMAND_ROWS: CommandRow[] = [
   },
   {
     id: "logs",
-    label: "Inspect Multi-Cloud Live Logs: GCP, AWS, Render, Vercel, VPS",
+    label: "Inspect Live Logs: Cloud Run & GCP VMs",
     argChip: "live tail • timestamp window",
     category: "Live Telemetry",
     shortcut: "⌘ L",
     dashboardTab: "settings",
     previewSummary:
-      "Read-only log connectors with automatic secret redaction and deploy-window correlation",
+      "Read-only Google Cloud Logging access with automatic secret redaction and deploy-window correlation",
   },
 ];
 

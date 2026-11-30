@@ -135,8 +135,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       windowMode === "live"
         ? await fetchServiceLogs({
             service: selectedService,
-            live: true,
-            lines: 30,
+            limit: 30,
             level: levelFilter || undefined,
             keyword: keyword.trim() || undefined,
           })
