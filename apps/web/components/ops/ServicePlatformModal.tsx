@@ -1,125 +1,125 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { X, Loader2, ChevronRight } from "lucide-react";
+import { useEffect, useState, type ComponentType, type SubmitEvent } from "react";
+import {
+  Activity,
+  Box,
+  Boxes,
+  ChevronRight,
+  Cloud,
+  GitBranch,
+  Hash,
+  LoaderCircle,
+  MapPin,
+  Plus,
+  Server,
+  Users,
+} from "lucide-react";
+import { GitHubIcon } from "@/components/Icons";
+import { Field, Select, TextInput } from "@/components/ui/form";
+import { Modal } from "@/components/ui/Modal";
+import { Notice } from "@/components/ui/Notice";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
   listIntegrations,
+  registerService,
   testServiceLogs,
   type ConnectionTestResult,
 } from "@/lib/api";
-import type {
-  DeploymentPlatform,
-  OrgIntegrationRow,
-  ServiceRegistrationPayload,
-} from "../../types/vigil";
+import type { DeploymentPlatform, OrgIntegrationRow } from "@/types/vigil";
 
-interface ServicePlatformModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onRegisterService: (
-    service: ServiceRegistrationPayload
-  ) => Promise<boolean> | void;
-  initialService?: Partial<ServiceRegistrationPayload>;
-}
-
-const PLATFORMS: { id: DeploymentPlatform; label: string }[] = [
-  { id: "cloud_run", label: "Cloud Run" },
-  { id: "gcp_vm", label: "GCP VM" },
+const PLATFORMS = [
+  { value: "cloud_run" as const, label: "Cloud Run", icon: Cloud },
+  { value: "gcp_vm" as const, label: "GCP VM", icon: Server },
 ];
 
+type ConfigKey = "projectId" | "serviceName" | "region" | "instanceName" | "zone";
+
+interface ConfigField {
+  key: ConfigKey;
+  label: string;
+  placeholder: string;
+  icon: ComponentType<{ className?: string }>;
+  optional?: boolean;
+}
+
 /** The fields each platform needs to find its logs in Cloud Logging. */
-const PLATFORM_FIELDS: Record<
-  DeploymentPlatform,
-  { key: string; label: string; placeholder: string; optional?: boolean }[]
-> = {
+const PLATFORM_FIELDS: Record<DeploymentPlatform, ConfigField[]> = {
   cloud_run: [
-    { key: "projectId", label: "Project ID", placeholder: "my-gcp-production" },
-    { key: "serviceName", label: "Cloud Run service", placeholder: "checkout-api" },
-    { key: "region", label: "Region (optional)", placeholder: "us-central1", optional: true },
+    { key: "projectId", label: "Project ID", placeholder: "my-gcp-production", icon: Boxes },
+    { key: "serviceName", label: "Cloud Run service", placeholder: "checkout-api", icon: Box },
+    { key: "region", label: "Region", placeholder: "us-central1", icon: MapPin, optional: true },
   ],
   gcp_vm: [
-    { key: "projectId", label: "Project ID", placeholder: "my-gcp-production" },
-    { key: "instanceName", label: "Instance name", placeholder: "api-vm-01" },
-    { key: "zone", label: "Zone (optional)", placeholder: "us-central1-a", optional: true },
+    { key: "projectId", label: "Project ID", placeholder: "my-gcp-production", icon: Boxes },
+    { key: "instanceName", label: "Instance name", placeholder: "api-vm-01", icon: Server },
+    { key: "zone", label: "Zone", placeholder: "us-central1-a", icon: MapPin, optional: true },
   ],
 };
 
-export const ServicePlatformModal: React.FC<ServicePlatformModalProps> = ({
-  isOpen,
-  onClose,
-  onRegisterService,
-  initialService,
-}) => {
-  const [name, setName] = useState(initialService?.name || "");
-  const [tier, setTier] = useState<1 | 2 | 3>(initialService?.tier || 1);
-  const [owner, setOwner] = useState(initialService?.owner || "");
-  const [slackChannel, setSlackChannel] = useState(
-    initialService?.slackChannel || ""
-  );
-  const [repoUrl, setRepoUrl] = useState(initialService?.repoUrl || "");
-  const [githubBranch, setGithubBranch] = useState(
-    initialService?.githubBranch || "main"
-  );
-  const [platform, setPlatform] = useState<DeploymentPlatform>(
-    initialService?.platform || "cloud_run"
-  );
-  const [integrationId, setIntegrationId] = useState<string>(
-    initialService?.integrationId || ""
-  );
+const EMPTY_CONFIG: Record<ConfigKey, string> = {
+  projectId: "",
+  serviceName: "",
+  region: "",
+  instanceName: "",
+  zone: "",
+};
+
+/** "org/repo" from a GitHub URL, if it is one. */
+function parseRepoSlug(url: string): string | undefined {
+  return url.match(/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1];
+}
+
+/** Registers a service: its repository, owner, and where its logs live in GCP. */
+export function ServicePlatformModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [repoUrl, setRepoUrl] = useState("");
+  const [githubBranch, setGithubBranch] = useState("main");
+  const [owner, setOwner] = useState("");
+  const [slackChannel, setSlackChannel] = useState("");
+  const [platform, setPlatform] = useState<DeploymentPlatform>("cloud_run");
+  const [integrationId, setIntegrationId] = useState("");
+  const [config, setConfig] = useState(EMPTY_CONFIG);
   const [integrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
-
-  const [platformConfig, setPlatformConfig] = useState<Record<string, string>>({
-    projectId: "",
-    serviceName: "",
-    region: "",
-    instanceName: "",
-    zone: "",
-    ...initialService?.platformConfig,
-  });
-
-  const [isTesting, setIsTesting] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [showMore, setShowMore] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
     listIntegrations()
       .then(setIntegrations)
       .catch(() => {});
+  }, []);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  const repoSlug = parseRepoSlug(repoUrl);
 
-  if (!isOpen) return null;
-
-  const handleConfigChange = (key: string, value: string) => {
-    setPlatformConfig((prev) => ({ ...prev, [key]: value }));
+  const handleRepoChange = (value: string) => {
+    setRepoUrl(value);
+    const repoName = parseRepoSlug(value)?.split("/")[1];
+    if (repoName && !name.trim()) setName(repoName);
   };
 
   /** The current platform's filled-in fields. */
-  const buildPlatformConfig = () => {
-    const config: Record<string, string> = {};
+  const platformConfig = () => {
+    const filled: Record<string, string> = {};
     for (const { key } of PLATFORM_FIELDS[platform]) {
-      const value = (platformConfig[key] || "").trim();
-      if (value) config[key] = value;
+      const value = config[key].trim();
+      if (value) filled[key] = value;
     }
-    return config;
+    return filled;
   };
 
-  const handleTestConnection = async () => {
-    setIsTesting(true);
+  const testConnection = async () => {
+    setTesting(true);
     setTestResult(null);
     try {
       setTestResult(
         await testServiceLogs({
           platform,
           integrationId: integrationId || null,
-          platformConfig: buildPlatformConfig(),
+          platformConfig: platformConfig(),
         })
       );
     } catch (err) {
@@ -128,16 +128,16 @@ export const ServicePlatformModal: React.FC<ServicePlatformModalProps> = ({
         message: err instanceof Error ? err.message : "Connection test failed.",
       });
     } finally {
-      setIsTesting(false);
+      setTesting(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: SubmitEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    setIsSaving(true);
+    setSaving(true);
+    setSaveError(null);
     try {
-      const saved = await onRegisterService({
+      await registerService({
         name: name.trim(),
         integrationId: integrationId || null,
         tier,
@@ -146,297 +146,206 @@ export const ServicePlatformModal: React.FC<ServicePlatformModalProps> = ({
         repoUrl,
         githubBranch,
         platform,
-        platformConfig: buildPlatformConfig(),
+        platformConfig: platformConfig(),
       });
-      if (saved === false) {
-        setTestResult({
-          ok: false,
-          message: "Couldn't save the service. Check the fields and try again.",
-        });
-        return;
-      }
       onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Couldn't save the service.");
     } finally {
-      setIsSaving(false);
+      setSaving(false);
     }
   };
 
-  const repoMatch = repoUrl.match(
-    /github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/
-  );
-  const canSubmit = name.trim().length > 0 && !isSaving;
-
-  const onRepoChange = (v: string) => {
-    setRepoUrl(v);
-    const m = v.match(/github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?\/?$/);
-    if (m && !name.trim()) setName(m[1]);
-  };
-
-  const labelClass = "mb-1.5 block text-[12px] font-medium text-[#94969e]";
-
   return (
-    <div
-      className="dash-fade fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-service-title"
-        className="dash-pop flex max-h-[90vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#1d1f24] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.85)]"
-      >
-        <div className="flex items-start justify-between border-b border-white/[0.06] px-6 py-4">
-          <div>
-            <h3
-              id="add-service-title"
-              className="text-[15.5px] font-semibold text-[#ececef]"
-            >
-              Add service
-            </h3>
-            <p className="mt-0.5 text-[12.5px] text-[#8a8c95]">
-              Link a service to a GCP connection for live &amp; historical logs.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="-mr-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#8a8c95] transition-colors hover:bg-white/[0.06] hover:text-[#ececef]"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
+    <Modal
+      title="Add service"
+      description="Link a service to its repository and its Google Cloud logs."
+      icon={Server}
+      size="lg"
+      onClose={onClose}
+      onSubmit={submit}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="btn btn-ghost">
+            Cancel
           </button>
-        </div>
-
-        <div className="dash-scroll flex-1 space-y-4 overflow-y-auto px-6 py-5">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label htmlFor="svc-name" className={labelClass}>
-                Name
-              </label>
-              <input
+          <button type="submit" disabled={saving || !name.trim()} className="btn btn-primary">
+            {saving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+            {saving ? "Saving…" : "Add service"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-6">
+        {/* Service */}
+        <section className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
+            <Field label="Name" htmlFor="svc-name">
+              <TextInput
                 id="svc-name"
+                icon={Box}
                 required
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="checkout-api"
-                className="dash-input"
               />
-            </div>
-            <div>
-              <label htmlFor="svc-tier" className={labelClass}>
-                Tier
-              </label>
-              <select
+            </Field>
+            <Field label="Tier" htmlFor="svc-tier">
+              <Select
                 id="svc-tier"
                 value={tier}
                 onChange={(e) => setTier(Number(e.target.value) as 1 | 2 | 3)}
-                className="dash-input"
               >
-                <option value={1}>Tier 1</option>
+                <option value={1}>Tier 1 · Critical</option>
                 <option value={2}>Tier 2</option>
                 <option value={3}>Tier 3</option>
-              </select>
-            </div>
+              </Select>
+            </Field>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label
-                htmlFor="svc-repo"
-                className={`${labelClass} flex items-center justify-between`}
-              >
-                <span>Repository</span>
-                {repoMatch && (
-                  <span className="font-mono-only text-[11px] font-normal text-emerald-400">
-                    {repoMatch[1]}
-                  </span>
-                )}
-              </label>
-              <input
+          <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
+            <Field
+              label="Repository"
+              htmlFor="svc-repo"
+              optional
+              hint={
+                repoSlug ? (
+                  <>
+                    Detected <span className="font-mono text-emerald-300">{repoSlug}</span>
+                  </>
+                ) : (
+                  "Lets Vigil read the commits behind each deploy."
+                )
+              }
+            >
+              <TextInput
                 id="svc-repo"
+                icon={GitHubIcon}
                 value={repoUrl}
-                onChange={(e) => onRepoChange(e.target.value)}
+                onChange={(e) => handleRepoChange(e.target.value)}
                 placeholder="https://github.com/org/repo"
-                className="dash-input"
+                aria-describedby="svc-repo-hint"
               />
-            </div>
-            <div>
-              <label htmlFor="svc-branch" className={labelClass}>
-                Branch
-              </label>
-              <input
+            </Field>
+            <Field label="Branch" htmlFor="svc-branch">
+              <TextInput
                 id="svc-branch"
+                icon={GitBranch}
                 value={githubBranch}
                 onChange={(e) => setGithubBranch(e.target.value)}
                 placeholder="main"
-                className="dash-input"
               />
-            </div>
+            </Field>
+          </div>
+        </section>
+
+        {/* Logs */}
+        <section className="space-y-4 border-t border-line pt-5">
+          <div>
+            <h3 className="text-[13.5px] font-semibold text-fg-strong">Logs</h3>
+            <p className="mt-0.5 text-[12.5px] text-subtle">Where Vigil reads this service&apos;s logs.</p>
           </div>
 
-          <div>
-            <span className={labelClass}>Platform</span>
-            <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.07] bg-[#141519] p-1">
-              {PLATFORMS.map((p) => {
-                const active = platform === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      setPlatform(p.id);
-                      setTestResult(null);
-                    }}
-                    className={`cursor-pointer rounded-lg py-1.5 text-[12px] font-medium transition-colors ${
-                      active
-                        ? "bg-white/[0.11] text-[#ececef]"
-                        : "text-[#8a8c95] hover:text-[#d8dae0]"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <SegmentedControl
+            label="Platform"
+            options={PLATFORMS}
+            value={platform}
+            onChange={(next) => {
+              setPlatform(next);
+              setTestResult(null);
+            }}
+          />
 
-          <div>
-            <label htmlFor="svc-integration" className={labelClass}>
-              GCP connection
-            </label>
-            <select
+          <Field
+            label="GCP connection"
+            htmlFor="svc-integration"
+            hint="Manage connections in Settings → Google Cloud."
+          >
+            <Select
               id="svc-integration"
               value={integrationId}
               onChange={(e) => setIntegrationId(e.target.value)}
-              className="dash-input"
+              aria-describedby="svc-integration-hint"
             >
               <option value="">
-                {integrations.length > 0
-                  ? "Use the default GCP connection"
-                  : "No GCP connection yet (add one in Settings → Integrations)"}
+                {integrations.length > 0 ? "Default connection" : "No GCP connection yet"}
               </option>
               {integrations.map((i) => (
                 <option key={i.id} value={i.id}>
-                  {i.name} · {i.publicConfig.projectId ?? "no project"} · {i.status}
+                  {i.name}
+                  {i.publicConfig.projectId ? ` (${i.publicConfig.projectId})` : ""}
                 </option>
               ))}
-            </select>
-          </div>
+            </Select>
+          </Field>
 
-          <div
-            key={platform}
-            className="dash-fade grid grid-cols-1 gap-3 sm:grid-cols-3"
-          >
+          <div key={platform} className="dash-fade grid gap-4 sm:grid-cols-3">
             {PLATFORM_FIELDS[platform].map((field) => (
-              <div key={field.key}>
-                <label htmlFor={`svc-cfg-${field.key}`} className={labelClass}>
-                  {field.label}
-                </label>
-                <input
-                  id={`svc-cfg-${field.key}`}
+              <Field key={field.key} label={field.label} htmlFor={`svc-${field.key}`} optional={field.optional}>
+                <TextInput
+                  id={`svc-${field.key}`}
+                  icon={field.icon}
                   required={!field.optional}
-                  value={platformConfig[field.key] || ""}
-                  onChange={(e) => handleConfigChange(field.key, e.target.value)}
+                  value={config[field.key]}
+                  onChange={(e) => setConfig((c) => ({ ...c, [field.key]: e.target.value }))}
                   placeholder={field.placeholder}
-                  className="dash-input"
                 />
-              </div>
+              </Field>
             ))}
           </div>
 
-          <div className="pt-1">
+          <div className="space-y-3">
             <button
               type="button"
-              onClick={() => setShowMore((v) => !v)}
-              aria-expanded={showMore}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[#8a8c95] transition-colors hover:text-[#ececef]"
+              onClick={testConnection}
+              disabled={testing}
+              className="btn btn-outline btn-sm"
             >
-              <ChevronRight
-                className={`h-3.5 w-3.5 transition-transform ${
-                  showMore ? "rotate-90" : ""
-                }`}
-                aria-hidden="true"
-              />
-              <span>Owner &amp; Slack channel</span>
-            </button>
-
-            {showMore && (
-              <div className="dash-rise mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="svc-owner" className={labelClass}>
-                    Owner
-                  </label>
-                  <input
-                    id="svc-owner"
-                    value={owner}
-                    onChange={(e) => setOwner(e.target.value)}
-                    placeholder="payments-core"
-                    className="dash-input"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="svc-slack" className={labelClass}>
-                    Slack channel
-                  </label>
-                  <input
-                    id="svc-slack"
-                    value={slackChannel}
-                    onChange={(e) => setSlackChannel(e.target.value)}
-                    placeholder="#incidents"
-                    className="dash-input"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] px-6 py-4">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <button
-              type="button"
-              disabled={isTesting}
-              onClick={handleTestConnection}
-              className="dash-btn-ghost shrink-0"
-            >
-              {isTesting && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              {testing ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Activity className="h-3.5 w-3.5" />
               )}
-              <span>{isTesting ? "Testing…" : "Test connection"}</span>
+              {testing ? "Testing…" : "Test connection"}
             </button>
             {testResult && (
-              <span
-                className={`truncate text-[12px] ${
-                  testResult.ok ? "text-emerald-400" : "text-rose-400"
-                }`}
-                title={testResult.message}
-              >
-                {testResult.message}
-              </span>
+              <Notice tone={testResult.ok ? "success" : "error"}>{testResult.message}</Notice>
             )}
           </div>
+        </section>
 
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="dash-btn-ghost">
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!canSubmit}
-              className="dash-btn-primary"
-            >
-              {isSaving && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>Add service</span>
-            </button>
+        {/* Ownership (optional) */}
+        <details className="group border-t border-line pt-5">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md text-[13px] font-medium text-muted hover:text-fg [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" />
+            Owner and Slack channel
+            <span className="font-normal text-subtle">· optional</span>
+          </summary>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <Field label="Owner" htmlFor="svc-owner">
+              <TextInput
+                id="svc-owner"
+                icon={Users}
+                value={owner}
+                onChange={(e) => setOwner(e.target.value)}
+                placeholder="payments-team"
+              />
+            </Field>
+            <Field label="Slack channel" htmlFor="svc-slack">
+              <TextInput
+                id="svc-slack"
+                icon={Hash}
+                value={slackChannel}
+                onChange={(e) => setSlackChannel(e.target.value)}
+                placeholder="incidents"
+              />
+            </Field>
           </div>
-        </div>
-      </form>
-    </div>
+        </details>
+
+        {saveError && <Notice tone="error">{saveError}</Notice>}
+      </div>
+    </Modal>
   );
-};
+}

@@ -1,44 +1,72 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent, type SubmitEvent } from "react";
 import {
-  CheckCircle2,
+  Boxes,
+  CircleCheck,
+  CircleX,
+  Clock,
   Cloud,
-  Loader2,
+  FileKey,
+  FileUp,
+  LoaderCircle,
   Plus,
   RefreshCw,
-  Trash2,
-  XCircle,
+  Tag,
+  Trash,
 } from "lucide-react";
+import { Badge } from "@/components/ui/Badge";
+import { Card } from "@/components/ui/Card";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Field, TextArea, TextInput } from "@/components/ui/form";
+import { Notice } from "@/components/ui/Notice";
+import { VigilLoader } from "@/components/VigilLoader";
 import {
   createIntegration,
   deleteIntegration,
   listIntegrations,
   testIntegration,
 } from "@/lib/api";
+import { formatRelativeTime } from "@/lib/format";
 import type { IntegrationStatus, OrgIntegrationRow } from "@/types/vigil";
 
-export function IntegrationsSettingsPanel({
-  onNotice,
-}: {
-  onNotice: (msg: string) => void;
-}) {
+const SETUP_STEPS = [
+  "Create a service account in the project that runs your services.",
+  "Grant it the Logs Viewer role (roles/logging.viewer).",
+  "Create a JSON key for it and add it below.",
+];
+
+const EMPTY_FORM = { name: "", projectId: "", serviceAccountKey: "" };
+
+type NoticeState = { tone: "success" | "error"; text: string } | null;
+
+/** The key file's `project_id`, used to pre-fill the project field. */
+function projectIdFromKey(json: string): string {
+  try {
+    const id = (JSON.parse(json) as { project_id?: unknown }).project_id;
+    return typeof id === "string" ? id : "";
+  } catch {
+    return "";
+  }
+}
+
+export function IntegrationsSettingsPanel() {
   const [integrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
   const [loading, setLoading] = useState(true);
-
-  const [name, setName] = useState("");
-  const [projectId, setProjectId] = useState("");
-  const [serviceAccountKey, setServiceAccountKey] = useState("");
-
-  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [keyFileName, setKeyFileName] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<NoticeState>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadIntegrations = async () => {
+  const refresh = async () => {
     try {
       setIntegrations(await listIntegrations());
-    } catch {
-      // Offline or unauthenticated
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't load connections." });
     } finally {
       setLoading(false);
     }
@@ -59,239 +87,287 @@ export function IntegrationsSettingsPanel({
     };
   }, []);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const readKeyFile = async (file: File) => {
+    const text = await file.text();
+    setForm((f) => ({
+      ...f,
+      serviceAccountKey: text,
+      projectId: f.projectId || projectIdFromKey(text),
+    }));
+    setKeyFileName(file.name);
+  };
+
+  const handleDrop = (e: DragEvent) => {
     e.preventDefault();
-    setCreating(true);
-    setErrorMsg(null);
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) void readKeyFile(file);
+  };
+
+  const handleSave = async (e: SubmitEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setNotice(null);
     try {
-      const res = await createIntegration({
-        name: name.trim(),
-        projectId: projectId.trim(),
-        serviceAccountKey: serviceAccountKey.trim(),
+      const { integration, testResult } = await createIntegration({
+        name: form.name.trim(),
+        projectId: form.projectId.trim(),
+        serviceAccountKey: form.serviceAccountKey.trim(),
       });
-      setIntegrations((prev) => [res.integration, ...prev]);
-      setName("");
-      setProjectId("");
-      setServiceAccountKey("");
-      onNotice(
-        res.testResult.ok
-          ? `Connected "${res.integration.name}".`
-          : `Saved "${res.integration.name}", but the test failed: ${res.testResult.message}`
+      setIntegrations((prev) => [integration, ...prev]);
+      setForm(EMPTY_FORM);
+      setKeyFileName(null);
+      setNotice(
+        testResult.ok
+          ? { tone: "success", text: `Connected "${integration.name}". ${testResult.message}` }
+          : { tone: "error", text: `Saved "${integration.name}", but the test failed: ${testResult.message}` }
       );
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to save the connection."
-      );
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't save the connection." });
     } finally {
-      setCreating(false);
+      setSaving(false);
     }
   };
 
   const handleTest = async (id: string) => {
     setTestingId(id);
-    setErrorMsg(null);
+    setNotice(null);
     try {
-      const res = await testIntegration(id);
-      if (res.integration) {
-        setIntegrations((prev) =>
-          prev.map((item) => (item.id === id ? res.integration! : item))
-        );
+      const { result, integration } = await testIntegration(id);
+      if (integration) {
+        setIntegrations((prev) => prev.map((item) => (item.id === id ? integration : item)));
       }
-      onNotice(res.result.message);
+      setNotice({ tone: result.ok ? "success" : "error", text: result.message });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Test failed.");
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Test failed." });
     } finally {
       setTestingId(null);
     }
   };
 
   const handleDelete = async (id: string) => {
+    setConfirmDeleteId(null);
     setIntegrations((prev) => prev.filter((item) => item.id !== id));
     try {
       await deleteIntegration(id);
-      onNotice("GCP connection deleted.");
-    } catch {
-      loadIntegrations();
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't delete the connection." });
+      void refresh();
     }
   };
 
-  const labelClass = "mb-1.5 block text-[12px] font-medium text-[#b5b7be]";
   const canSave =
-    !creating && name.trim() && projectId.trim() && serviceAccountKey.trim();
+    !saving && form.name.trim() && form.projectId.trim() && form.serviceAccountKey.trim();
 
   return (
     <div className="space-y-5">
-      <section className="dash-card p-6">
-        <div className="flex items-center gap-2.5">
-          <Cloud className="h-4 w-4 text-[#e56b4e]" aria-hidden="true" />
-          <h3 className="text-[15px] font-semibold text-[#ececef]">
-            Connect Google Cloud
-          </h3>
-        </div>
-        <p className="mt-1 text-[13px] text-[#8a8c95]">
-          Vigil reads Cloud Run and VM logs with a service account key that has
-          the Logs Viewer role (roles/logging.viewer). The key is encrypted at
-          rest and never sent back to the browser or to the LLM.
-        </p>
+      {notice && (
+        <Notice tone={notice.tone} onDismiss={() => setNotice(null)}>
+          {notice.text}
+        </Notice>
+      )}
 
-        <form onSubmit={handleCreate} className="mt-5 space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="int-name" className={labelClass}>
-                Connection name
-              </label>
-              <input
-                id="int-name"
+      <Card
+        title="Connect Google Cloud"
+        description="Vigil reads Cloud Run and VM logs with a read-only service account key."
+        icon={Cloud}
+      >
+        <ol className="mb-5 space-y-2 rounded-xl border border-line bg-field p-4">
+          {SETUP_STEPS.map((step, i) => (
+            <li key={step} className="flex gap-3 text-[13px] text-muted">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/[0.07] font-mono text-[11px] text-fg">
+                {i + 1}
+              </span>
+              <span>{step}</span>
+            </li>
+          ))}
+        </ol>
+
+        <form onSubmit={handleSave} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Connection name" htmlFor="gcp-name">
+              <TextInput
+                id="gcp-name"
+                icon={Tag}
                 required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="GCP Production"
-                className="dash-input"
               />
-            </div>
-            <div>
-              <label htmlFor="int-gcp-proj" className={labelClass}>
-                GCP project ID
-              </label>
-              <input
-                id="int-gcp-proj"
+            </Field>
+            <Field label="Project ID" htmlFor="gcp-project" hint="Filled in from the key file.">
+              <TextInput
+                id="gcp-project"
+                icon={Boxes}
                 required
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                placeholder="my-gcp-project-id"
-                className="dash-input"
+                value={form.projectId}
+                onChange={(e) => setForm((f) => ({ ...f, projectId: e.target.value }))}
+                placeholder="my-gcp-project"
+                aria-describedby="gcp-project-hint"
               />
-            </div>
+            </Field>
           </div>
 
-          <div>
-            <label htmlFor="int-gcp-key" className={labelClass}>
-              Service account JSON key
-            </label>
-            <textarea
-              id="int-gcp-key"
+          <Field
+            label="Service account key"
+            htmlFor="gcp-key"
+            hint="Encrypted with AES-256-GCM before it's stored, and never shown again."
+          >
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+              className={`mb-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3.5 transition-colors ${
+                dragging ? "border-accent bg-accent/10" : "border-line-strong bg-field"
+              }`}
+            >
+              <span className="icon-tile">
+                <FileKey className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13.5px] font-medium text-fg">
+                  {keyFileName ?? "Drop the JSON key file here"}
+                </p>
+                <p className="text-[12.5px] text-subtle">
+                  {keyFileName ? "Loaded. Review it below, then save." : "Or choose it, or paste its contents below."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="btn btn-outline btn-sm"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                Choose file
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden="true"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void readKeyFile(file);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            <TextArea
+              id="gcp-key"
               required
               rows={4}
               spellCheck={false}
               autoComplete="off"
-              value={serviceAccountKey}
-              onChange={(e) => setServiceAccountKey(e.target.value)}
-              placeholder='{"type":"service_account","project_id":"...","private_key":"..."}'
-              className="dash-input font-mono-only text-[12px]"
+              value={form.serviceAccountKey}
+              onChange={(e) => {
+                setKeyFileName(null);
+                setForm((f) => ({ ...f, serviceAccountKey: e.target.value }));
+              }}
+              placeholder='{"type": "service_account", "project_id": "…", "private_key": "…"}'
+              aria-describedby="gcp-key-hint"
+              className="font-mono sm:text-[12px]"
             />
-          </div>
+          </Field>
 
-          {errorMsg && (
-            <p className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-2.5 text-[12.5px] text-rose-300">
-              {errorMsg}
-            </p>
-          )}
-
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={!canSave}
-              className="dash-btn-primary"
-            >
-              {creating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>Save &amp; test</span>
+          <div className="flex justify-end">
+            <button type="submit" disabled={!canSave} className="btn btn-primary">
+              {saving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              {saving ? "Saving and testing…" : "Save and test"}
             </button>
           </div>
         </form>
-      </section>
+      </Card>
 
-      <section className="dash-card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
-          <div>
-            <h3 className="text-[15px] font-semibold text-[#ececef]">
-              GCP connections ({integrations.length})
-            </h3>
-            <p className="mt-0.5 text-[12.5px] text-[#8a8c95]">
-              Keys are write-only and never returned by the API.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={loadIntegrations}
-            className="dash-btn-ghost !py-1.5 !text-[12px]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Refresh</span>
+      <Card
+        title={`Connections (${integrations.length})`}
+        description="Keys are write-only: the API never returns them."
+        actions={
+          <button type="button" onClick={() => void refresh()} className="btn btn-ghost btn-sm">
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
           </button>
-        </div>
-
+        }
+        bodyClassName=""
+      >
         {loading ? (
-          <div className="px-6 py-10 text-center text-[13px] text-[#7f828d]">
-            Loading connections…
-          </div>
+          <VigilLoader variant="section" label="Loading connections…" />
         ) : integrations.length === 0 ? (
-          <div className="px-6 py-10 text-center text-[13px] text-[#7f828d]">
-            No GCP connection yet. Add one above to read live logs.
-          </div>
+          <EmptyState
+            icon={Cloud}
+            title="No GCP connection yet"
+            description="Add one above so Vigil can read your Cloud Run and VM logs."
+          />
         ) : (
-          <ul className="divide-y divide-white/[0.06]">
-            {integrations.map((item) => {
-              const details = [item.publicConfig.projectId, item.publicConfig.clientEmail]
-                .filter(Boolean)
-                .join(" · ");
-
-              return (
-                <li
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[14px] font-medium text-[#f2f2f4]">
-                        {item.name}
-                      </span>
-                      <StatusBadge status={item.status} />
-                    </div>
-                    {details && (
-                      <div className="mt-1 truncate font-mono-only text-[11.5px] text-[#848791]">
-                        {details}
-                      </div>
-                    )}
-                    {item.lastError && (
-                      <div className="mt-1 text-[12px] text-rose-300/90">
-                        {item.lastError}
-                      </div>
-                    )}
+          <ul className="divide-y divide-line">
+            {integrations.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-medium text-fg-strong">{item.name}</span>
+                    <StatusBadge status={item.status} />
                   </div>
+                  <p className="mt-1 truncate font-mono text-[12px] text-subtle">
+                    {[item.publicConfig.projectId, item.publicConfig.clientEmail]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                  {item.lastError ? (
+                    <p className="mt-1 text-[12.5px] text-rose-300">{item.lastError}</p>
+                  ) : (
+                    item.lastVerifiedAt && (
+                      <p className="mt-1 text-[12.5px] text-subtle">
+                        Verified {formatRelativeTime(item.lastVerifiedAt)}
+                      </p>
+                    )
+                  )}
+                </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                {confirmDeleteId === item.id ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12.5px] text-muted">Delete this connection?</span>
+                    <button type="button" onClick={() => void handleDelete(item.id)} className="btn btn-danger btn-sm">
+                      Delete
+                    </button>
+                    <button type="button" onClick={() => setConfirmDeleteId(null)} className="btn btn-ghost btn-sm">
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={testingId === item.id}
-                      onClick={() => handleTest(item.id)}
-                      className="dash-btn-ghost !py-1.5 !text-[12px]"
+                      onClick={() => void handleTest(item.id)}
+                      className="btn btn-outline btn-sm"
                     >
                       {testingId === item.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <RefreshCw className="h-3.5 w-3.5" />
                       )}
-                      <span>Test</span>
+                      Test
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(item.id)}
+                      onClick={() => setConfirmDeleteId(item.id)}
                       aria-label={`Delete ${item.name}`}
-                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#7f828d] transition-colors hover:bg-rose-500/12 hover:text-rose-300"
+                      title="Delete"
+                      className="btn btn-ghost btn-icon btn-sm hover:text-rose-300"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Trash className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                </li>
-              );
-            })}
+                )}
+              </li>
+            ))}
           </ul>
         )}
-      </section>
+      </Card>
     </div>
   );
 }
@@ -299,23 +375,21 @@ export function IntegrationsSettingsPanel({
 function StatusBadge({ status }: { status: IntegrationStatus }) {
   if (status === "connected") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+      <Badge tone="success" icon={CircleCheck}>
         Connected
-      </span>
+      </Badge>
     );
   }
   if (status === "error") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/12 px-2 py-0.5 text-[11px] font-medium text-rose-300">
-        <XCircle className="h-3 w-3" aria-hidden="true" />
+      <Badge tone="danger" icon={CircleX}>
         Error
-      </span>
+      </Badge>
     );
   }
   return (
-    <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-300">
-      Pending
-    </span>
+    <Badge tone="warning" icon={Clock}>
+      Not verified
+    </Badge>
   );
 }

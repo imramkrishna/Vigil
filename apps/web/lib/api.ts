@@ -1,7 +1,9 @@
 import type {
   Citation,
+  Confidence,
   DeploymentPlatform,
   Hypothesis,
+  LogLevel,
   OrgIntegrationRow,
   ServiceLogEntry,
   ServiceRegistrationPayload,
@@ -9,8 +11,7 @@ import type {
   SuggestedFix,
 } from "../types/vigil";
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
 export interface AuthUser {
   userId: string;
@@ -24,7 +25,6 @@ export interface AuthUser {
 
 export interface DocumentRow {
   id: string;
-  orgId: string;
   name: string;
   sourceUrl: string;
   status: "pending" | "indexed" | "failed";
@@ -35,24 +35,37 @@ export interface DocumentRow {
 
 export interface IncidentRow {
   id: string;
-  orgId: string;
-  threadId: string;
   title: string;
   severity: Severity;
   status: "investigating" | "monitoring" | "resolved";
-  openedBy?: string | null;
   openedAt: string;
   resolvedAt?: string | null;
 }
 
+export interface ServiceRow {
+  id: string;
+  name: string;
+  platform: DeploymentPlatform | null;
+}
+
+export interface DeployRow {
+  service: string;
+  sha: string;
+  author: string | null;
+  deployedAt: string;
+  /** Commit message (GitHub commits only). */
+  message?: string;
+  status: string;
+  configDiff?: {
+    message?: string;
+    stats?: { additions?: number; deletions?: number };
+  } | null;
+}
+
 export interface ConversationRow {
   id: string;
-  orgId: string;
-  userId: string;
   threadId: string;
   title: string;
-  mode: "incident";
-  incidentId?: string | null;
   messageCount: number;
   lastMessagePreview?: string | null;
   createdAt: string;
@@ -61,12 +74,9 @@ export interface ConversationRow {
 
 export interface ConversationMessageRow {
   id: string;
-  orgId: string;
-  conversationId: string;
   role: "user" | "assistant";
-  mode: "incident";
   content: string;
-  confidence?: "high" | "medium" | "low" | null;
+  confidence?: Confidence | null;
   grounded?: boolean | null;
   metadata?: {
     timeline?: string[];
@@ -77,15 +87,33 @@ export interface ConversationMessageRow {
   createdAt: string;
 }
 
+/** The result shown next to a "Test connection" button. */
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+}
+
+/** What POST /api/incidents returns after an evaluation runs. */
+export interface EvaluationResult {
+  incident: IncidentRow;
+  conversationId: string;
+  threadId: string;
+  title: string;
+  answer: string;
+  confidence: Confidence;
+  citations: Citation[];
+  hypotheses: Hypothesis[];
+  suggestedFixes: SuggestedFix[];
+  timeline: string[];
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     credentials: "include",
     headers: {
-      ...(init?.body instanceof FormData
-        ? {}
-        : { "Content-Type": "application/json" }),
-      ...(init?.headers ?? {}),
+      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...init?.headers,
     },
   });
 
@@ -96,7 +124,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-// ─── Auth & Session ──────────────────────────────────────────────────
+function post<T>(path: string, body?: unknown) {
+  return apiFetch<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+}
+
+// ─── Auth & session ──────────────────────────────────────────────────
 
 export async function getMe(): Promise<AuthUser | null> {
   try {
@@ -107,145 +139,81 @@ export async function getMe(): Promise<AuthUser | null> {
   }
 }
 
-export async function signInEmail(email: string, password: string) {
-  return apiFetch<{ user?: unknown; token?: string }>("/api/auth/sign-in/email", {
-    method: "POST",
-    body: JSON.stringify({ email, password }),
+export function signInEmail(email: string, password: string) {
+  return post("/api/auth/sign-in/email", { email, password });
+}
+
+export function signUpEmail(name: string, email: string, password: string) {
+  return post("/api/auth/sign-up/email", { name, email, password });
+}
+
+/** Starts a GitHub OAuth flow and sends the browser to GitHub. */
+async function startGitHubOAuth(path: string, returnTo: string) {
+  const { url } = await post<{ url?: string }>(path, {
+    provider: "github",
+    callbackURL: `${window.location.origin}${returnTo}`,
   });
+  if (url) window.location.href = url;
 }
 
-export async function signUpEmail(name: string, email: string, password: string) {
-  return apiFetch<{ user?: unknown; token?: string }>("/api/auth/sign-up/email", {
-    method: "POST",
-    body: JSON.stringify({ name, email, password }),
-  });
+export function signInWithGitHub() {
+  return startGitHubOAuth("/api/auth/sign-in/social", "/dashboard");
 }
 
-export async function signInWithGitHub(callbackURL?: string) {
-  const redirectTarget =
-    callbackURL ||
-    (typeof window !== "undefined"
-      ? `${window.location.origin}/dashboard`
-      : "http://localhost:3000/dashboard");
-
-  const res = await apiFetch<{ url?: string; redirect?: boolean }>(
-    "/api/auth/sign-in/social",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        provider: "github",
-        callbackURL: redirectTarget,
-      }),
-    }
-  );
-
-  if (res?.url && typeof window !== "undefined") {
-    window.location.href = res.url;
-  }
-  return res;
-}
-
-export async function connectGitHubAccount(callbackURL?: string) {
-  const redirectTarget =
-    callbackURL ||
-    (typeof window !== "undefined"
-      ? `${window.location.origin}/dashboard`
-      : "http://localhost:3000/dashboard");
-
+/** Links GitHub to the signed-in account (falls back to signing in), then returns to Settings. */
+export async function connectGitHubAccount() {
   try {
-    const res = await apiFetch<{ url?: string; redirect?: boolean }>(
-      "/api/auth/link-social",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          provider: "github",
-          callbackURL: redirectTarget,
-        }),
-      }
-    );
-
-    if (res?.url && typeof window !== "undefined") {
-      window.location.href = res.url;
-    }
-    return res;
+    await startGitHubOAuth("/api/auth/link-social", "/dashboard?tab=settings");
   } catch {
-    return signInWithGitHub(redirectTarget);
+    await signInWithGitHub();
   }
 }
 
 export async function signOut() {
   try {
-    await apiFetch("/api/auth/sign-out", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
+    await post("/api/auth/sign-out");
   } catch {
-    // ignore if offline
+    // Already signed out or offline; the redirect to /login still happens.
   }
 }
 
-// ─── Docs / Runbooks ─────────────────────────────────────────────────
+// ─── Runbooks ────────────────────────────────────────────────────────
 
 export async function listDocs(): Promise<DocumentRow[]> {
   const res = await apiFetch<{ documents: DocumentRow[] }>("/api/docs");
   return res.documents ?? [];
 }
 
-export async function uploadDocPdf(file: File) {
+export function uploadDocPdf(file: File) {
   const form = new FormData();
   form.append("file", file);
-  return apiFetch<{
-    message: string;
-    documentId: string;
-    documentUrl: string;
-    status: string;
-  }>("/api/docs/upload", {
+  return apiFetch<{ documentId: string; documentUrl: string }>("/api/docs/upload", {
     method: "POST",
     body: form,
   });
 }
 
-export async function deleteDoc(id: string) {
-  return apiFetch<{ message: string }>(`/api/docs/${id}`, {
-    method: "DELETE",
-  });
+export function deleteDoc(id: string) {
+  return apiFetch(`/api/docs/${id}`, { method: "DELETE" });
 }
 
-// ─── Ops Services & Deploys ──────────────────────────────────────────
+// ─── Services, logs & deploys ────────────────────────────────────────
 
-export async function listServices() {
-  const res = await apiFetch<{ services: Record<string, unknown>[] }>(
-    "/api/ops/services"
-  );
+export async function listServices(): Promise<ServiceRow[]> {
+  const res = await apiFetch<{ services: ServiceRow[] }>("/api/ops/services");
   return res.services ?? [];
 }
 
-export async function registerService(payload: ServiceRegistrationPayload) {
-  const res = await apiFetch<{ service: Record<string, unknown> }>(
-    "/api/ops/services",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }
-  );
-  return res.service;
+export function registerService(payload: ServiceRegistrationPayload) {
+  return post("/api/ops/services", payload);
 }
 
-/** The result shown next to a "Test connection" button. */
-export interface ConnectionTestResult {
-  ok: boolean;
-  message: string;
-}
-
-export async function testServiceLogs(payload: {
+export function testServiceLogs(payload: {
   platform: DeploymentPlatform;
   integrationId: string | null;
   platformConfig: Record<string, string>;
 }) {
-  return apiFetch<ConnectionTestResult>("/api/ops/services/test-logs", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return post<ConnectionTestResult>("/api/ops/services/test-logs", payload);
 }
 
 /** Reads a service's logs. Without `startTime`, the API returns the last 5 minutes. */
@@ -253,158 +221,101 @@ export async function fetchServiceLogs(params: {
   service: string;
   startTime?: string;
   endTime?: string;
-  level?: ServiceLogEntry["level"];
+  level?: LogLevel;
   keyword?: string;
   limit?: number;
 }): Promise<ServiceLogEntry[]> {
-  const sp = new URLSearchParams();
-  sp.set("service", params.service);
-  if (params.startTime) sp.set("startTime", params.startTime);
-  if (params.endTime) sp.set("endTime", params.endTime);
-  if (params.level) sp.set("level", params.level);
-  if (params.keyword) sp.set("keyword", params.keyword);
-  if (params.limit) sp.set("limit", String(params.limit));
+  const query = new URLSearchParams({ service: params.service });
+  if (params.startTime) query.set("startTime", params.startTime);
+  if (params.endTime) query.set("endTime", params.endTime);
+  if (params.level) query.set("level", params.level);
+  if (params.keyword) query.set("keyword", params.keyword);
+  if (params.limit) query.set("limit", String(params.limit));
 
-  const res = await apiFetch<{ logs: ServiceLogEntry[] }>(
-    `/api/ops/logs?${sp.toString()}`
-  );
+  const res = await apiFetch<{ logs: ServiceLogEntry[] }>(`/api/ops/logs?${query}`);
   return res.logs ?? [];
 }
 
-// ─── GCP Connections ─────────────────────────────────────────────────
+export async function listDeploys(): Promise<DeployRow[]> {
+  const res = await apiFetch<{ deploys: DeployRow[] }>("/api/ops/deploys");
+  return res.deploys ?? [];
+}
+
+// ─── GCP connections ─────────────────────────────────────────────────
 
 export async function listIntegrations(): Promise<OrgIntegrationRow[]> {
-  const res = await apiFetch<{ integrations: OrgIntegrationRow[] }>(
-    "/api/ops/integrations"
-  );
+  const res = await apiFetch<{ integrations: OrgIntegrationRow[] }>("/api/ops/integrations");
   return res.integrations ?? [];
 }
 
 /** Saves a GCP service account key, then tests it. */
-export async function createIntegration(payload: {
+export function createIntegration(payload: {
   name: string;
   projectId: string;
   serviceAccountKey: string;
 }) {
-  return apiFetch<{
-    integration: OrgIntegrationRow;
-    testResult: ConnectionTestResult;
-  }>("/api/ops/integrations", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function testIntegration(id: string) {
-  return apiFetch<{
-    result: ConnectionTestResult;
-    integration: OrgIntegrationRow | null;
-  }>(`/api/ops/integrations/${id}/test`, {
-    method: "POST",
-  });
-}
-
-export async function deleteIntegration(id: string) {
-  return apiFetch<{ deleted: boolean; id: string }>(
-    `/api/ops/integrations/${id}`,
-    { method: "DELETE" }
+  return post<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
+    "/api/ops/integrations",
+    payload
   );
 }
 
-export async function listDeploys(service?: string) {
-  const q = service ? `?service=${encodeURIComponent(service)}` : "";
-  return apiFetch<{
-    deploys: Array<{
-      service: string;
-      sha: string;
-      author: string;
-      deployedAt: string;
-      configDiff?: Record<string, unknown>;
-      status: string;
-    }>;
-  }>(`/api/ops/deploys${q}`);
+export function testIntegration(id: string) {
+  return post<{ result: ConnectionTestResult; integration: OrgIntegrationRow | null }>(
+    `/api/ops/integrations/${id}/test`
+  );
 }
 
-// ─── Incidents & Failure Evaluations ─────────────────────────────────
+export function deleteIntegration(id: string) {
+  return apiFetch(`/api/ops/integrations/${id}`, { method: "DELETE" });
+}
+
+// ─── Incidents & evaluations ─────────────────────────────────────────
 
 export async function listIncidents(): Promise<IncidentRow[]> {
   const res = await apiFetch<{ incidents: IncidentRow[] }>("/api/incidents");
   return res.incidents ?? [];
 }
 
-export async function createIncident(params: {
+/** Runs a failure evaluation. Pass `conversationId` to continue a chat. */
+export function createIncident(params: {
   title: string;
-  severity?: Severity;
-  service?: string;
-  symptomSummary?: string;
+  severity: Severity;
+  symptomSummary: string;
   conversationId?: string;
 }) {
-  return apiFetch<{
-    incident: IncidentRow;
-    conversationId: string;
-    title: string;
-    threadId: string;
-    hypotheses: Hypothesis[];
-    suggestedFixes: SuggestedFix[];
-    answer: string;
-    citations: Citation[];
-    confidence: "high" | "medium" | "low";
-    timeline: string[];
-  }>("/api/incidents", {
-    method: "POST",
-    body: JSON.stringify(params),
-  });
+  return post<EvaluationResult>("/api/incidents", params);
 }
 
-// ─── Conversations & Chat History ────────────────────────────────────
+// ─── Chat history ────────────────────────────────────────────────────
 
 export async function listChats(): Promise<ConversationRow[]> {
   const res = await apiFetch<{ conversations: ConversationRow[] }>("/api/chats");
   return res.conversations ?? [];
 }
 
-export async function createChat(params?: {
-  mode?: "incident";
-  title?: string;
-}): Promise<ConversationRow> {
-  const res = await apiFetch<{ conversation: ConversationRow }>("/api/chats", {
-    method: "POST",
-    body: JSON.stringify(params ?? {}),
+export async function createChat(): Promise<ConversationRow> {
+  const res = await post<{ conversation: ConversationRow }>("/api/chats");
+  return res.conversation;
+}
+
+export function getChat(conversationId: string) {
+  return apiFetch<{ conversation: ConversationRow; messages: ConversationMessageRow[] }>(
+    `/api/chats/${conversationId}`
+  );
+}
+
+export function renameChat(conversationId: string, title: string) {
+  return apiFetch(`/api/chats/${conversationId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
   });
-  return res.conversation;
 }
 
-export async function getChat(conversationId: string): Promise<{
-  conversation: ConversationRow;
-  messages: ConversationMessageRow[];
-}> {
-  return apiFetch<{
-    conversation: ConversationRow;
-    messages: ConversationMessageRow[];
-  }>(`/api/chats/${conversationId}`);
+export function deleteChat(conversationId: string) {
+  return apiFetch(`/api/chats/${conversationId}`, { method: "DELETE" });
 }
 
-export async function renameChat(
-  conversationId: string,
-  title: string
-): Promise<ConversationRow> {
-  const res = await apiFetch<{ conversation: ConversationRow }>(
-    `/api/chats/${conversationId}`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ title }),
-    }
-  );
-  return res.conversation;
-}
-
-export async function deleteChat(conversationId: string) {
-  return apiFetch<{ deleted: boolean; id: string }>(
-    `/api/chats/${conversationId}`,
-    { method: "DELETE" }
-  );
-}
-
-export async function clearChats() {
-  return apiFetch<{ cleared: boolean }>("/api/chats", { method: "DELETE" });
+export function clearChats() {
+  return apiFetch("/api/chats", { method: "DELETE" });
 }

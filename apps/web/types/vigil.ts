@@ -1,6 +1,6 @@
-export type Mode = "incident";
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type Confidence = "high" | "medium" | "low";
+export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
 export type DeploymentPlatform = "cloud_run" | "gcp_vm";
 export type IntegrationStatus = "pending" | "connected" | "error";
 
@@ -21,10 +21,19 @@ export interface ServiceLogEntry {
   timestamp: string;
   service: string;
   platform?: DeploymentPlatform;
-  level: "debug" | "info" | "warn" | "error" | "fatal";
+  level: LogLevel;
   message: string;
   traceId?: string;
   metadata?: Record<string, unknown>;
+}
+
+/** A recent deploy, as shown in the evidence drawer. */
+export interface DeploySummary {
+  commit: string;
+  author: string;
+  message: string;
+  /** e.g. "+12 -3", when the diff stats are known. */
+  diffStat?: string;
 }
 
 export interface Citation {
@@ -36,7 +45,8 @@ export interface Citation {
 
 export interface Hypothesis {
   cause: string;
-  confidence: number; // 0.0 to 1.0
+  /** 0–1, or a percentage from older responses. */
+  confidence: number;
   evidence: string;
 }
 
@@ -50,12 +60,13 @@ export interface SuggestedFix {
 export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
-  mode: Mode;
   content: string;
+  /** Display time, e.g. "10:42". */
   createdAt: string;
   confidence?: Confidence;
   grounded?: boolean;
-  timeline?: string[]; // Agent tool-call trace steps
+  /** Steps the agent ran (tool calls). */
+  timeline?: string[];
   citations?: Citation[];
   hypotheses?: Hypothesis[];
   suggestedFixes?: SuggestedFix[];
@@ -63,7 +74,7 @@ export interface ChatTurn {
 
 export interface ServiceRegistrationPayload {
   name: string;
-  integrationId?: string | null;
+  integrationId: string | null;
   tier: 1 | 2 | 3;
   owner: string;
   slackChannel: string;

@@ -1,391 +1,322 @@
-"use client";
-
-import React, { useState } from "react";
+import type { ComponentType } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import {
+  ArrowRight,
+  BookOpen,
+  CircleCheck,
+  Cloud,
+  Database,
+  FileText,
+  GitBranch,
+  ListOrdered,
+  LockKeyhole,
+  MessageSquare,
+  Plug,
+  Quote,
+  ScrollText,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  SquareTerminal,
+  type LucideIcon,
+} from "lucide-react";
 import { AuroraBackground } from "@/components/AuroraBackground";
-import { ArrowRightIcon, GitHubIcon, GITHUB_URL } from "@/components/Icons";
+import { GitHubIcon, GITHUB_URL } from "@/components/Icons";
+import { ProductPreview } from "@/components/landing/ProductPreview";
 
-interface CommandRow {
-  id: string;
-  label: string;
-  argChip: string;
-  category: string;
-  shortcut: string;
-  dashboardTab: string;
-  previewSummary: string;
+const HIGHLIGHTS = ["Read-only access", "Secrets redacted", "Every claim cited"];
+
+// Lucide icons and GitHubIcon both hide themselves from screen readers.
+const INTEGRATIONS: { icon: ComponentType<{ className?: string }>; label: string }[] = [
+  { icon: GitHubIcon, label: "GitHub" },
+  { icon: Cloud, label: "Cloud Run" },
+  { icon: Server, label: "Compute Engine" },
+  { icon: FileText, label: "PDF runbooks" },
+];
+
+const FEATURES: { icon: LucideIcon; title: string; body: string }[] = [
+  {
+    icon: GitBranch,
+    title: "Knows what shipped",
+    body: "Pulls recent commits and diffs from GitHub, so every investigation starts from what actually changed.",
+  },
+  {
+    icon: ScrollText,
+    title: "Reads your live logs",
+    body: "Queries Cloud Run and Compute Engine logs through Cloud Logging, filtered to the failure window.",
+  },
+  {
+    icon: BookOpen,
+    title: "Grounded in your runbooks",
+    body: "Hybrid vector and keyword search over the PDFs you upload, so fixes follow your own playbooks.",
+  },
+  {
+    icon: ListOrdered,
+    title: "Ranked root causes",
+    body: "Hypotheses scored by confidence, each tied to the deploy, log line or runbook passage behind it.",
+  },
+  {
+    icon: SquareTerminal,
+    title: "Fixes you can run",
+    body: "Prioritized P0–P2 actions with the exact command or patch, ready to copy.",
+  },
+  {
+    icon: Quote,
+    title: "Cited, not guessed",
+    body: "Every answer links to its sources, and claims that can't be grounded are flagged for review.",
+  },
+];
+
+const STEPS: { icon: LucideIcon; title: string; body: string }[] = [
+  {
+    icon: Plug,
+    title: "Connect your stack",
+    body: "Link GitHub and a read-only Google Cloud service account, then upload your runbooks.",
+  },
+  {
+    icon: MessageSquare,
+    title: "Describe the failure",
+    body: "Paste an error, name the service, or just say what broke and when.",
+  },
+  {
+    icon: Sparkles,
+    title: "Get causes and fixes",
+    body: "Vigil checks deploys, logs and runbooks, then returns ranked causes with fixes to run.",
+  },
+];
+
+const SECURITY: { icon: LucideIcon; title: string; body: string }[] = [
+  {
+    icon: LockKeyhole,
+    title: "Read-only by design",
+    body: "Vigil needs only the Logs Viewer role in Google Cloud and read access to your repositories.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Secrets stay secret",
+    body: "Tokens, keys and passwords are redacted from logs before they reach the model. Service account keys are encrypted with AES-256-GCM.",
+  },
+  {
+    icon: Database,
+    title: "Isolated per workspace",
+    body: "Every query runs under Postgres row-level security scoped to your workspace.",
+  },
+];
+
+function SectionHeading({ eyebrow, title, body }: { eyebrow: string; title: string; body: string }) {
+  return (
+    <div className="mx-auto max-w-[640px] text-center">
+      <p className="text-[13px] font-medium text-accent-fg">{eyebrow}</p>
+      <h2 className="mt-2 text-[30px] font-semibold tracking-[-0.025em] text-balance text-fg-strong sm:text-[38px]">
+        {title}
+      </h2>
+      <p className="mt-3 text-[16px] leading-relaxed text-muted">{body}</p>
+    </div>
+  );
 }
 
-const COMMAND_ROWS: CommandRow[] = [
-  {
-    id: "evaluate",
-    label: "Evaluate Deployment Failure: checkout-api 502s",
-    argChip: "SEV-1 • live logs + diffs",
-    category: "Evaluation",
-    shortcut: "⌘ ↵",
-    dashboardTab: "ask",
-    previewSummary:
-      "Correlated deploy sha 9f3c1a2 with Cloud Run 502 logs and runbook chunks • H1 confidence 94%",
-  },
-  {
-    id: "fixes",
-    label: "Suggested Fix: Rollback checkout-api v2.14.8",
-    argChip: "P0 • copyable patch",
-    category: "Suggested Fixes",
-    shortcut: "⌘ F",
-    dashboardTab: "incident",
-    previewSummary:
-      "Ranked root causes paired with prioritized P0/P1/P2 rollback commands and config fixes",
-  },
-  {
-    id: "runbooks",
-    label: "Search Indexed Runbooks: pgBouncer Pool Saturation",
-    argChip: "RRF: 0.94 • vector+tsv",
-    category: "Runbooks RAG",
-    shortcut: "⌘ K",
-    dashboardTab: "ops",
-    previewSummary:
-      "pgvector HNSW + PostgreSQL tsvector GIN fused via Reciprocal Rank Fusion for cited remediation",
-  },
-  {
-    id: "logs",
-    label: "Inspect Live Logs: Cloud Run & GCP VMs",
-    argChip: "live tail • timestamp window",
-    category: "Live Telemetry",
-    shortcut: "⌘ L",
-    dashboardTab: "settings",
-    previewSummary:
-      "Read-only Google Cloud Logging access with automatic secret redaction and deploy-window correlation",
-  },
-];
-
-const FEATURES = [
-  {
-    title: "Detect the cause fast",
-    body: "Vigil correlates your recent GitHub deploys, live service logs, and indexed runbooks to rank likely root causes.",
-    detail: "Deploys + Live Logs + Runbooks",
-  },
-  {
-    title: "Every evaluation is cited",
-    body: "Each hypothesis links back to the exact deploy SHA, log line, or runbook passage it came from.",
-    detail: "Cited [ev_01] [ev_02] [ev_03]",
-  },
-  {
-    title: "Actionable fixes ready to run",
-    body: "Get prioritized P0/P1/P2 rollback commands and config patches grounded in your own runbooks.",
-    detail: "Ranked hypotheses + fixes",
-  },
-];
-
-const HYPOTHESES = [
-  { cause: "pgBouncer pool exhausted after v2.14.8 deploy", confidence: 94, sources: "ev_01 ev_02 ev_03" },
-  { cause: "Slow ledger reconciliation queries holding locks", confidence: 31, sources: "ev_01" },
-];
-
-const STEPS = [
-  { n: "01", title: "Deployment fails", body: "Report a failure, error trace, or affected service." },
-  { n: "02", title: "Vigil investigates", body: "Recent deploys, live logs, and runbooks are inspected automatically." },
-  { n: "03", title: "Root causes ranked", body: "Hypotheses are scored with direct evidence from your stack." },
-  { n: "04", title: "Fixes suggested", body: "Review prioritized rollback commands and patches to resolve fast." },
-];
-
 export default function HomePage() {
-  const router = useRouter();
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [queryText, setQueryText] = useState<string>(
-    "triage INC-2048 eu-west checkout 504s"
-  );
-
-  const activeRow = COMMAND_ROWS[selectedIndex] ?? COMMAND_ROWS[0];
-
   return (
-    <div className="relative min-h-screen w-full overflow-x-hidden bg-[#07080a] text-white">
+    <div className="relative min-h-dvh overflow-x-clip bg-ink">
       <AuroraBackground />
 
-      {/* ====================================================================
-          HERO SECTION (unchanged)
-         ==================================================================== */}
-      <section className="relative z-10 mx-auto flex max-w-[1440px] flex-col items-center px-4 pt-24 pb-16 sm:px-8 sm:pt-28">
-        <h1 className="hero-headline max-w-[920px] text-center">
-          Deployment failure evaluation,{" "}
-          <span className="warm-accent-word">grounded</span> in every runbook.
-        </h1>
+      <main className="relative">
+        {/* Hero */}
+        <section className="mx-auto flex max-w-[1120px] flex-col items-center px-4 pt-32 text-center sm:px-6 sm:pt-40">
+          <span className="inline-flex items-center gap-2 rounded-full border border-line bg-white/[0.04] px-3 py-1 text-[12.5px] font-medium text-muted backdrop-blur">
+            <Sparkles className="h-3.5 w-3.5 text-glow" aria-hidden="true" />
+            AI copilot for deployment failures
+          </span>
 
-        <p className="mt-4 max-w-[640px] text-center text-[17px] sm:text-[18px] font-normal leading-[1.55] text-[#9c9c9d]">
-          Vigil correlates recent deploys, live multi-cloud logs, and indexed
-          runbooks to diagnose root causes and suggest concrete fixes.
-        </p>
+          <h1 className="mt-6 max-w-[900px] text-[40px] leading-[1.08] font-semibold tracking-[-0.035em] text-balance text-white sm:text-[56px] lg:text-[64px]">
+            Deployment failure evaluation,{" "}
+            <span className="text-gradient-warm">grounded</span> in every runbook.
+          </h1>
 
-        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-          <Link href="/signup" className="keycap-download-btn !px-6 !py-3">
-            <span>Get started free</span>
-            <ArrowRightIcon className="h-4 w-4" />
-          </Link>
+          <p className="mt-5 max-w-[620px] text-[17px] leading-relaxed text-muted sm:text-[18px]">
+            Vigil correlates your recent GitHub deploys, live Cloud Run and VM logs, and indexed
+            runbooks to rank the likely root causes and suggest fixes you can run.
+          </p>
 
-          <a
-            href={GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="glass-btn !px-6 !py-3"
-          >
-            <GitHubIcon />
-            <span>Star on GitHub</span>
-          </a>
-        </div>
-
-        <div className="font-mono-only mt-4 flex flex-wrap items-center justify-center gap-2 text-center text-[12px] text-[#9c9c9d]">
-          <span>docker compose up -d &amp;&amp; pnpm db:setup</span>
-          <span className="text-white/30">·</span>
-          <Link
-            href="/login"
-            className="text-white/85 underline decoration-white/30 underline-offset-4 transition-colors hover:text-white hover:decoration-white"
-          >
-            Sign in to your workspace
-          </Link>
-        </div>
-
-        {/* Dark-Glass Command-Bar Launcher */}
-        <div className="relative mt-8 w-full max-w-[740px]">
-          <div className="command-launcher-glass overflow-hidden">
-            <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
-              <span className="font-mono-only text-[#ff6b4a]">›</span>
-
-              <div className="flex flex-1 items-center">
-                <input
-                  type="text"
-                  value={queryText}
-                  onChange={(e) => setQueryText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      router.push(`/dashboard?tab=${activeRow.dashboardTab}`);
-                    }
-                  }}
-                  aria-label="Vigil command bar input"
-                  className="w-full bg-transparent text-[14px] font-normal text-white caret-[#ff6b4a] placeholder-[#9c9c9d] outline-none"
-                />
-              </div>
-
-              <span className="font-mono-only hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#ff6b4a]/30 bg-[#ff2f3a]/10 px-2 py-0.5 text-[11px] text-[#ffb347]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#ff6b4a]" />
-                org: acme-payments
-              </span>
-            </div>
-
-            <div className="divide-y divide-white/[0.05] py-1">
-              {COMMAND_ROWS.map((row, idx) => {
-                const isSelected = idx === selectedIndex;
-                return (
-                  <div
-                    key={row.id}
-                    onClick={() => setSelectedIndex(idx)}
-                    onDoubleClick={() =>
-                      router.push(`/dashboard?tab=${row.dashboardTab}`)
-                    }
-                    className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition-colors ${
-                      isSelected ? "launcher-row-active" : "launcher-row-idle"
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span
-                        className={`truncate text-[13.5px] ${
-                          isSelected
-                            ? "font-medium text-white"
-                            : "font-normal text-white/85"
-                        }`}
-                      >
-                        {row.label}
-                      </span>
-
-                      <span className="font-mono-only hidden md:inline-block rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#9c9c9d]">
-                        {row.argChip}
-                      </span>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2.5">
-                      <span className="hidden sm:inline text-[12px] text-[#9c9c9d]">
-                        {row.category}
-                      </span>
-                      <span className="shortcut-chip font-mono-only">
-                        {row.shortcut}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/35 px-4 py-2 text-[11.5px] text-[#9c9c9d]">
-              <div className="flex items-center gap-2 truncate">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#ffb347]" />
-                <span className="truncate">{activeRow.previewSummary}</span>
-              </div>
-              <Link
-                href={`/dashboard?tab=${activeRow.dashboardTab}`}
-                className="font-mono-only shrink-0 text-[11px] text-[#ffb347] hover:underline"
-              >
-                Open in Console →
-              </Link>
-            </div>
-          </div>
-
-          <div className="floating-pill-nav mt-3 flex items-center justify-between rounded-xl px-3.5 py-2.5 lg:absolute lg:-right-24 lg:-bottom-3 lg:mt-0 lg:w-[235px]">
-            <div className="flex items-center gap-2.5">
-              <div>
-                <div className="text-[12px] font-medium leading-tight text-white">
-                  Groundedness 0.96
-                </div>
-                <div className="font-mono-only text-[10.5px] text-[#9c9c9d]">
-                  100% Action Gate Safety
-                </div>
-              </div>
-            </div>
-            <span className="h-2 w-2 rounded-full bg-[#ff6b4a] shadow-[0_0_8px_#ff6b4a]" />
-          </div>
-        </div>
-
-        <div className="mt-8">
-          <a href="#features" className="ghost-pill-link">
-            <span>See how it works</span>
-            <span aria-hidden="true" className="text-white/70">
-              ↓
-            </span>
-          </a>
-        </div>
-      </section>
-
-      {/* ====================================================================
-          SIMPLIFIED SECTIONS
-         ==================================================================== */}
-      <section
-        id="features"
-        className="relative z-10 mx-auto max-w-[1100px] scroll-mt-24 border-t border-white/10 px-4 py-20 sm:px-8"
-      >
-        <h2 className="text-center text-[30px] font-semibold tracking-[-0.025em] sm:text-[36px]">
-          Built to be trusted at 3 a.m.
-        </h2>
-        <div className="mt-12 grid grid-cols-1 gap-5 md:grid-cols-3">
-          {FEATURES.map((f) => (
-            <div key={f.title} className="command-launcher-glass flex flex-col p-6">
-              <h3 className="text-[18px] font-semibold text-white">{f.title}</h3>
-              <p className="mt-2 text-[14.5px] leading-relaxed text-[#9c9c9d]">
-                {f.body}
-              </p>
-              <div className="font-mono-only mt-auto border-t border-white/10 pt-3 text-[11.5px] text-[#ffb347]">
-                {f.detail}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Product at a glance */}
-        <div className="command-launcher-glass mx-auto mt-10 max-w-[760px] overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
-            <div>
-              <div className="text-[14px] font-semibold">INC-2048 · Checkout 504s in EU-West</div>
-              <div className="mt-0.5 text-[12px] text-[#9c9c9d]">Investigated in 8s</div>
-            </div>
-            <span className="font-mono-only rounded bg-[#ff2f3a]/20 px-2 py-0.5 text-[11px] text-[#ffb347]">
-              SEV-1
-            </span>
-          </div>
-
-          <div className="divide-y divide-white/[0.06]">
-            {HYPOTHESES.map((h) => (
-              <div key={h.cause} className="flex items-center justify-between gap-4 px-5 py-3">
-                <div className="min-w-0">
-                  <div className="truncate text-[13.5px]">{h.cause}</div>
-                  <div className="font-mono-only mt-0.5 text-[11px] text-[#9c9c9d]">{h.sources}</div>
-                </div>
-                <div className="flex shrink-0 items-center gap-3">
-                  <div className="hidden h-1.5 w-24 overflow-hidden rounded-full bg-white/10 sm:block">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#ffb347] to-[#ff2f3a]"
-                      style={{ width: `${h.confidence}%` }}
-                    />
-                  </div>
-                  <span className="font-mono-only text-[12px] text-white">{h.confidence}%</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 border-t border-white/10 bg-black/30 px-5 py-3">
-            <div className="text-[13px] text-[#9c9c9d]">
-              Suggested P0 fix: <span className="text-white">Roll back checkout-api to v2.14.7</span>
-            </div>
-            <span className="font-mono-only shrink-0 rounded-md bg-[#e6e6e6] px-3 py-1 text-[12px] font-medium text-[#2f3031]">
-              Copy fix
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <section
-        id="how-it-works"
-        className="relative z-10 mx-auto max-w-[1100px] scroll-mt-24 px-4 py-20 sm:px-8"
-      >
-        <h2 className="text-center text-[30px] font-semibold tracking-[-0.025em] sm:text-[36px]">
-          How it works
-        </h2>
-        <div className="mt-12 grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
-          {STEPS.map((s) => (
-            <div key={s.n} className="border-t border-white/10 pt-4">
-              <div className="font-mono-only text-[12px] text-[#ffb347]">
-                {s.n}
-              </div>
-              <h3 className="mt-2 text-[16px] font-semibold">{s.title}</h3>
-              <p className="mt-1.5 text-[14px] leading-relaxed text-[#9c9c9d]">
-                {s.body}
-              </p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="relative z-10 mx-auto max-w-[1100px] px-4 py-24 text-center sm:px-8">
-        <h2 className="text-[30px] font-semibold tracking-[-0.025em] sm:text-[36px]">
-          Investigate incidents faster.
-        </h2>
-        <p className="mt-3 text-[15px] text-[#9c9c9d]">
-          Connect your runbooks and GitHub repositories to start triaging with Vigil.
-        </p>
-        <div className="mt-7 flex justify-center">
-          <Link href="/login" className="keycap-download-btn">
-            Open Console
-          </Link>
-        </div>
-      </section>
-
-      <footer className="relative z-10 border-t border-white/10 py-8">
-        <div className="mx-auto flex max-w-[1100px] items-center justify-between gap-4 px-4 text-[13px] text-[#9c9c9d] sm:px-8">
-          <div className="flex items-center gap-2.5">
-            <Image
-              src="/vigil.svg"
-              alt="Vigil"
-              width={20}
-              height={20}
-              className="h-5 w-5 object-contain"
-            />
-            <span className="font-medium text-white">Vigil</span>
-          </div>
-          <div className="flex items-center gap-5">
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <Link href="/signup" className="btn btn-primary btn-lg">
+              Get started free
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
             <a
               href={GITHUB_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-2 hover:text-white"
+              className="btn btn-outline btn-lg backdrop-blur"
+            >
+              <GitHubIcon className="h-4 w-4" />
+              Star on GitHub
+            </a>
+          </div>
+
+          <ul className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[13px] text-subtle">
+            {HIGHLIGHTS.map((item) => (
+              <li key={item} className="flex items-center gap-1.5">
+                <CircleCheck className="h-3.5 w-3.5 text-emerald-400/90" aria-hidden="true" />
+                {item}
+              </li>
+            ))}
+          </ul>
+
+          <div className="mt-16 w-full sm:mt-20">
+            <ProductPreview />
+          </div>
+
+          <div className="mt-14 flex flex-col items-center gap-4">
+            <p className="text-[12.5px] font-medium tracking-wide text-subtle uppercase">Works with</p>
+            <ul className="flex flex-wrap items-center justify-center gap-2.5">
+              {INTEGRATIONS.map(({ icon: Icon, label }) => (
+                <li
+                  key={label}
+                  className="flex items-center gap-2 rounded-full border border-line bg-white/[0.03] px-3.5 py-1.5 text-[13px] text-muted"
+                >
+                  <Icon className="h-4 w-4 text-fg" />
+                  {label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* Features */}
+        <section id="features" className="mx-auto max-w-[1120px] scroll-mt-28 px-4 pt-32 sm:px-6">
+          <SectionHeading
+            eyebrow="Features"
+            title="Built to be trusted at 3 a.m."
+            body="Vigil does the digging an on-call engineer would do, and shows its work."
+          />
+          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {FEATURES.map(({ icon: Icon, title, body }) => (
+              <article
+                key={title}
+                className="group rounded-2xl border border-line bg-white/[0.02] p-6 transition-colors hover:border-line-strong hover:bg-white/[0.035]"
+              >
+                <span className="icon-tile">
+                  <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                </span>
+                <h3 className="mt-4 text-[16px] font-semibold text-fg-strong">{title}</h3>
+                <p className="mt-1.5 text-[14px] leading-relaxed text-muted">{body}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* How it works */}
+        <section id="how-it-works" className="mx-auto max-w-[1120px] scroll-mt-28 px-4 pt-32 sm:px-6">
+          <SectionHeading
+            eyebrow="How it works"
+            title="From “it broke” to a fix in three steps"
+            body="Set it up once. After that, every investigation starts with a sentence."
+          />
+          <div className="relative mt-14">
+            <div
+              aria-hidden="true"
+              className="absolute top-6 right-[16%] left-[16%] hidden h-px bg-gradient-to-r from-transparent via-line-strong to-transparent md:block"
+            />
+            <ol className="grid gap-10 md:grid-cols-3 md:gap-6">
+              {STEPS.map(({ icon: Icon, title, body }, i) => (
+                <li key={title} className="relative flex flex-col items-center text-center">
+                  <span className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-line-strong bg-surface text-fg-strong shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)]">
+                    <Icon className="h-5 w-5" />
+                    <span className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-accent font-mono text-[10.5px] font-medium text-white">
+                      {i + 1}
+                    </span>
+                  </span>
+                  <h3 className="mt-5 text-[16px] font-semibold text-fg-strong">{title}</h3>
+                  <p className="mt-1.5 max-w-[280px] text-[14px] leading-relaxed text-muted">
+                    {body}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* Security */}
+        <section id="security" className="mx-auto max-w-[1120px] scroll-mt-28 px-4 pt-32 sm:px-6">
+          <div className="rounded-3xl border border-line bg-gradient-to-b from-white/[0.035] to-transparent p-6 sm:p-10">
+            <div className="max-w-[560px]">
+              <p className="text-[13px] font-medium text-accent-fg">Security</p>
+              <h2 className="mt-2 text-[28px] font-semibold tracking-[-0.025em] text-balance text-fg-strong sm:text-[34px]">
+                Your logs and code stay yours
+              </h2>
+            </div>
+            <div className="mt-8 grid gap-6 md:grid-cols-3">
+              {SECURITY.map(({ icon: Icon, title, body }) => (
+                <div key={title}>
+                  <Icon className="h-5 w-5 text-glow" aria-hidden="true" />
+                  <h3 className="mt-3 text-[15px] font-semibold text-fg-strong">{title}</h3>
+                  <p className="mt-1.5 text-[14px] leading-relaxed text-muted">{body}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Call to action */}
+        <section className="mx-auto max-w-[1120px] px-4 py-32 sm:px-6">
+          <div className="relative overflow-hidden rounded-3xl border border-line bg-surface px-6 py-14 text-center sm:px-12">
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 -top-24 mx-auto h-56 max-w-[640px] rounded-full bg-[radial-gradient(closest-side,rgb(229_107_78/0.35),transparent)] blur-2xl"
+            />
+            <h2 className="relative text-[30px] font-semibold tracking-[-0.025em] text-balance text-fg-strong sm:text-[38px]">
+              Spend your next incident fixing, not searching.
+            </h2>
+            <p className="relative mx-auto mt-3 max-w-[520px] text-[16px] leading-relaxed text-muted">
+              Connect your runbooks, GitHub and Google Cloud, and start your first evaluation in
+              minutes.
+            </p>
+            <div className="relative mt-8 flex flex-wrap justify-center gap-3">
+              <Link href="/signup" className="btn btn-primary btn-lg">
+                Create your workspace
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <Link href="/login" className="btn btn-outline btn-lg">
+                Log in
+              </Link>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="relative border-t border-line">
+        <div className="mx-auto flex max-w-[1120px] flex-col gap-6 px-4 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div>
+            <Link href="/" className="flex items-center gap-2">
+              <Image src="/vigil.svg" alt="" width={20} height={20} className="h-5 w-5" />
+              <span className="text-[14.5px] font-semibold text-fg-strong">Vigil</span>
+            </Link>
+            <p className="mt-2 text-[13px] text-subtle">
+              Deployment failure evaluation, grounded in your runbooks.
+            </p>
+          </div>
+          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[13.5px] text-muted">
+            <Link href="/#features" className="hover:text-fg-strong">
+              Features
+            </Link>
+            <Link href="/#security" className="hover:text-fg-strong">
+              Security
+            </Link>
+            <a
+              href={GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 hover:text-fg-strong"
             >
               <GitHubIcon className="h-4 w-4" />
               GitHub
             </a>
-            <Link href="/login" className="hover:text-white">
+            <Link href="/login" className="hover:text-fg-strong">
               Log in
             </Link>
-            <Link href="/signup" className="hover:text-white">
-              Sign up
-            </Link>
-          </div>
+          </nav>
         </div>
       </footer>
     </div>

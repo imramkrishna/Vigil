@@ -1,29 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  X,
-  Copy,
-  Check,
-  ExternalLink,
-  BookOpen,
-  RefreshCw,
-  Radio,
-} from "lucide-react";
+import { X, ExternalLink, BookOpen, RefreshCw, Radio } from "lucide-react";
+import { CopyButton } from "@/components/ui/CopyButton";
 import { fetchServiceLogs, listServices } from "@/lib/api";
-import type { Citation, ServiceLogEntry } from "../../types/vigil";
+import type { Citation, DeploySummary, LogLevel, ServiceLogEntry } from "@/types/vigil";
 
 type Log = {
   timestamp: string;
   level: "ERROR" | "WARN" | "INFO" | "FATAL" | "DEBUG";
   message: string;
   traceId?: string;
-};
-type Deploy = {
-  commit: string;
-  author: string;
-  message: string;
-  diffStat: string;
 };
 type Tab = "all" | "sources" | "logs" | "deploys";
 type TimeWindow = "live" | "15m" | "1h" | "6h";
@@ -32,8 +19,7 @@ interface EvidenceDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   citations: Citation[];
-  liveLogs?: Log[];
-  deployDiffs?: Deploy[];
+  deployDiffs: DeploySummary[];
 }
 
 const LEVEL_STYLES: Record<string, { bar: string; text: string }> = {
@@ -42,29 +28,6 @@ const LEVEL_STYLES: Record<string, { bar: string; text: string }> = {
   WARN: { bar: "bg-amber-400/80", text: "text-amber-300" },
   INFO: { bar: "bg-white/20", text: "text-[#94969e]" },
   DEBUG: { bar: "bg-white/15", text: "text-[#7c7e87]" },
-};
-
-const CopyButton: React.FC<{ value: string }> = ({ value }) => {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      type="button"
-      aria-label="Copy"
-      onClick={(e) => {
-        e.stopPropagation();
-        navigator.clipboard.writeText(value);
-        setDone(true);
-        setTimeout(() => setDone(false), 1500);
-      }}
-      className="cursor-pointer rounded p-1 text-[#7c7e87] opacity-0 transition-all hover:bg-white/[0.08] hover:text-[#ececef] group-hover:opacity-100 focus-visible:opacity-100"
-    >
-      {done ? (
-        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-      ) : (
-        <Copy className="h-3 w-3" aria-hidden="true" />
-      )}
-    </button>
-  );
 };
 
 function mapServiceLog(entry: ServiceLogEntry): Log {
@@ -84,8 +47,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   isOpen,
   onClose,
   citations,
-  liveLogs = [],
-  deployDiffs = [],
+  deployDiffs,
 }) => {
   const [tab, setTab] = useState<Tab>("all");
   const [open, setOpen] = useState<string | null>(null);
@@ -94,9 +56,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const [services, setServices] = useState<string[]>([]);
   const [selectedService, setSelectedService] = useState<string>("");
   const [windowMode, setWindowMode] = useState<TimeWindow>("live");
-  const [levelFilter, setLevelFilter] = useState<
-    "" | "error" | "warn" | "info" | "fatal"
-  >("");
+  const [levelFilter, setLevelFilter] = useState<LogLevel | "">("");
   const [keyword, setKeyword] = useState("");
   const [fetchedLogs, setFetchedLogs] = useState<Log[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
@@ -199,7 +159,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const displayedLogs = selectedService ? fetchedLogs : liveLogs;
+  const displayedLogs = fetchedLogs;
   const total = citations.length + displayedLogs.length + deployDiffs.length;
   const tabs: { id: Tab; label: string; n: number }[] = [
     { id: "all", label: "All", n: total },
@@ -323,7 +283,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   value={levelFilter}
                   onChange={(e) =>
                     setLevelFilter(
-                      e.target.value as "" | "error" | "warn" | "info" | "fatal"
+                      e.target.value as LogLevel | ""
                     )
                   }
                   className="ml-auto rounded-md border border-white/[0.08] bg-[#141519] px-2 py-1 text-[11px] text-[#c9cbd3] outline-none"
@@ -478,7 +438,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                           <span className="font-mono-only truncate text-[11px] text-[#7c7e87]">
                             {l.traceId}
                           </span>
-                          <CopyButton value={l.traceId} />
+                          <CopyButton text={l.traceId} label="Copy trace ID" showLabel={false} />
                         </div>
                       )}
                     </div>
@@ -500,8 +460,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               </div>
               <div className="space-y-2">
                 {deployDiffs.map((d) => {
-                  const added = d.diffStat.match(/\+(\d+)/)?.[1];
-                  const removed = d.diffStat.match(/-(\d+)/)?.[1];
+                  const added = d.diffStat?.match(/\+(\d+)/)?.[1];
+                  const removed = d.diffStat?.match(/-(\d+)/)?.[1];
                   return (
                     <div key={d.commit} className={rowClass}>
                       <p className="text-[13px] leading-relaxed text-[#ececef]">
@@ -512,7 +472,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                           <span className="font-mono-only rounded bg-white/[0.06] px-1.5 py-0.5 text-[11px] text-[#c9cbd3]">
                             {d.commit}
                           </span>
-                          <CopyButton value={d.commit} />
+                          <CopyButton text={d.commit} label="Copy commit SHA" showLabel={false} />
                           <span className="truncate">· {d.author}</span>
                         </span>
                         <span className="font-mono-only shrink-0 tabular-nums text-[11.5px]">
