@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { ArrowUp, FileText, LoaderCircle, Paperclip, X } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { SEVERITY_OPTIONS } from "@/components/ui/severity";
+import { SEVERITY_INFO, SEVERITY_OPTIONS } from "@/components/ui/severity";
 import { uploadDocPdf } from "@/lib/api";
 import type { Severity } from "@/types/vigil";
 
@@ -27,7 +27,6 @@ interface PromptComposerProps {
   onChangeSeverity: (severity: Severity) => void;
   onSubmit: (content: string) => void;
   isGenerating: boolean;
-  showDisclaimer: boolean;
 }
 
 export function PromptComposer({
@@ -35,7 +34,6 @@ export function PromptComposer({
   onChangeSeverity,
   onSubmit,
   isGenerating,
-  showDisclaimer,
 }: PromptComposerProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -181,11 +179,12 @@ export function PromptComposer({
         </div>
       </div>
 
-      {showDisclaimer && (
-        <p className="mt-2.5 text-center text-[11.5px] text-subtle">
-          Vigil checks recent deploys, live logs and your runbooks to find the cause and a fix.
-        </p>
-      )}
+      <p aria-live="polite" className="mt-2.5 px-2 text-center text-[12px] text-subtle">
+        <span className="font-medium text-muted">
+          {severity} · {SEVERITY_INFO[severity].label}:
+        </span>{" "}
+        {SEVERITY_INFO[severity].summary}
+      </p>
     </div>
   );
 }

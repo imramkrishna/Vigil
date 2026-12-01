@@ -2,13 +2,15 @@
 
 import { Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Menu, PanelLeft, Plus } from "lucide-react";
+import { Menu, PanelLeft } from "lucide-react";
 import { ChatHistoryView } from "@/components/ChatHistoryView";
 import { VigilCopilotChat } from "@/components/chat/VigilCopilotChat";
 import { NewIncidentModal } from "@/components/dashboard/NewIncidentModal";
-import { Sidebar, type TabId } from "@/components/dashboard/Sidebar";
+import { Sidebar } from "@/components/dashboard/Sidebar";
+import { TABS, VIEWS, type TabId } from "@/components/dashboard/views";
 import { DocsAdminAndOpsView } from "@/components/DocsAdminAndOpsView";
-import { IncidentRoomView } from "@/components/IncidentRoomView";
+import { IncidentsView } from "@/components/IncidentsView";
+import { ServicesView } from "@/components/ops/ServicesView";
 import { SettingsView } from "@/components/SettingsView";
 import { Notice } from "@/components/ui/Notice";
 import { VigilLoader } from "@/components/VigilLoader";
@@ -25,18 +27,6 @@ import {
   type ChatThread,
 } from "@/lib/chatHistory";
 import type { ChatTurn } from "@/types/vigil";
-
-const TABS: TabId[] = ["ask", "history", "incident", "ops", "settings"];
-
-const VIEWS: Record<Exclude<TabId, "ask">, { title: string; description: string }> = {
-  history: { title: "History", description: "Your past evaluations, newest first." },
-  incident: {
-    title: "Incidents",
-    description: "Failures Vigil has evaluated, with ranked causes and fixes.",
-  },
-  ops: { title: "Runbooks", description: "PDF runbooks Vigil searches when it evaluates a failure." },
-  settings: { title: "Settings", description: "Your profile and connected accounts." },
-};
 
 /** The conversation shown in the chat tab. Changing `key` remounts the chat. */
 interface ActiveChat {
@@ -214,6 +204,7 @@ function DashboardContent() {
   );
 
   const view = tab === "ask" ? null : VIEWS[tab];
+  const ViewIcon = view?.icon;
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg">
@@ -252,6 +243,7 @@ function DashboardContent() {
             sidebarToggle={sidebarToggle}
             historyCount={threads.length}
             onOpenHistory={() => handleSelectTab("history")}
+            onOpenServices={() => handleSelectTab("services")}
             onNewChat={handleNewChat}
             onConversationSync={handleConversationSync}
           />
@@ -259,24 +251,23 @@ function DashboardContent() {
 
         {view && (
           <>
-            <header className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-line px-4 sm:px-6">
+            <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-line px-4 sm:px-6">
               <div className="flex min-w-0 items-center gap-2">
                 {sidebarToggle}
-                <div className="min-w-0">
+                {ViewIcon && (
+                  <span className="icon-tile hidden h-8 w-8 sm:inline-flex">
+                    <ViewIcon className="h-4 w-4" />
+                  </span>
+                )}
+                <div className="min-w-0 sm:ml-1">
                   <h1 className="truncate text-[14.5px] font-semibold text-fg-strong">{view.title}</h1>
                   <p className="hidden truncate text-[12px] text-subtle sm:block">{view.description}</p>
                 </div>
               </div>
-              {tab === "incident" && (
-                <button type="button" onClick={() => setShowNewIncident(true)} className="btn btn-primary btn-sm">
-                  <Plus className="h-3.5 w-3.5" />
-                  New incident
-                </button>
-              )}
             </header>
 
             <main className="dash-scroll flex-1 overflow-y-auto">
-              <div className="mx-auto max-w-[960px] px-4 py-7 sm:px-8">
+              <div className={`mx-auto px-4 py-7 sm:px-8 ${view.wide ? "max-w-[1120px]" : "max-w-[960px]"}`}>
                 {notice && (
                   <Notice tone={notice.tone} onDismiss={() => setNotice(null)} className="mb-6">
                     {notice.text}
@@ -294,11 +285,9 @@ function DashboardContent() {
                   />
                 )}
                 {tab === "incident" && (
-                  <IncidentRoomView
-                    latest={latestIncident}
-                    onNewIncident={() => setShowNewIncident(true)}
-                  />
+                  <IncidentsView latest={latestIncident} onNewIncident={() => setShowNewIncident(true)} />
                 )}
+                {tab === "services" && <ServicesView />}
                 {tab === "ops" && <DocsAdminAndOpsView />}
                 {tab === "settings" && <SettingsView user={user} />}
               </div>

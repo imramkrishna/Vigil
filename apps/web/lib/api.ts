@@ -5,6 +5,7 @@ import type {
   Hypothesis,
   LogLevel,
   OrgIntegrationRow,
+  PlatformConfig,
   ServiceLogEntry,
   ServiceRegistrationPayload,
   Severity,
@@ -42,10 +43,19 @@ export interface IncidentRow {
   resolvedAt?: string | null;
 }
 
+/** A registered service: where its logs and code live, and who owns it. */
 export interface ServiceRow {
   id: string;
   name: string;
-  platform: DeploymentPlatform | null;
+  tier: number;
+  owner: string | null;
+  slackChannel: string | null;
+  repoUrl: string | null;
+  githubBranch: string | null;
+  /** The GCP connection that reads its logs; null uses the org's default. */
+  integrationId: string | null;
+  /** Null for services saved before logs were set up. */
+  platformConfig: PlatformConfig | null;
 }
 
 export interface DeployRow {

@@ -1,43 +1,85 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { CircleCheck, FileText, ListChecks, Plus, Siren } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  Activity,
+  CalendarClock,
+  CircleCheck,
+  FileText,
+  Plus,
+  Search,
+  SearchX,
+  Siren,
+  type LucideIcon,
+} from "lucide-react";
+import { AgentTimelineTrace } from "@/components/chat/AgentTimelineTrace";
 import { IncidentHypothesisPanel } from "@/components/chat/IncidentHypothesisPanel";
 import { MarkdownProse } from "@/components/chat/MarkdownProse";
-import { Badge, SEVERITY_TONE } from "@/components/ui/Badge";
+import { Badge, SEVERITY_TONE, type BadgeTone } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Notice } from "@/components/ui/Notice";
-import { VigilLoader } from "@/components/VigilLoader";
+import { SegmentedControl, type SegmentOption } from "@/components/ui/SegmentedControl";
+import { SEVERITY_OPTIONS } from "@/components/ui/severity";
+import { SeverityGuide } from "@/components/ui/SeverityGuide";
+import { SkeletonList } from "@/components/ui/SkeletonList";
 import { listIncidents, type EvaluationResult, type IncidentRow } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatRelativeTime } from "@/lib/format";
+import type { Severity } from "@/types/vigil";
 
-const STAGES = ["Detected", "Evaluating", "Monitoring", "Resolved"];
+type Status = IncidentRow["status"];
+type StatusFilter = "all" | "active" | "resolved";
+type SeverityFilter = "all" | Severity;
 
-const CURRENT_STAGE: Record<IncidentRow["status"], number> = {
-  investigating: 1,
-  monitoring: 2,
-  resolved: 3,
+const STATUS_INFO: Record<Status, { label: string; meaning: string; tone: BadgeTone; icon: LucideIcon }> = {
+  investigating: {
+    label: "Investigating",
+    meaning: "Vigil is evaluating the failure.",
+    tone: "warning",
+    icon: Search,
+  },
+  monitoring: {
+    label: "Monitoring",
+    meaning: "The evaluation is done. Watch the service until it recovers.",
+    tone: "accent",
+    icon: Activity,
+  },
+  resolved: {
+    label: "Resolved",
+    meaning: "The failure is fixed and the incident is closed.",
+    tone: "success",
+    icon: CircleCheck,
+  },
 };
 
-interface IncidentRoomViewProps {
-  /** The evaluation just run in this session; its full results are shown. */
-  latest: EvaluationResult | null;
-  onNewIncident: () => void;
+const STATUS_FILTERS: SegmentOption<StatusFilter>[] = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "resolved", label: "Resolved" },
+];
+
+const SEVERITY_FILTERS: SegmentOption<SeverityFilter>[] = [{ value: "all", label: "All" }, ...SEVERITY_OPTIONS];
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isActive(incident: IncidentRow) {
+  return incident.status !== "resolved";
 }
 
-export function IncidentRoomView({ latest, onNewIncident }: IncidentRoomViewProps) {
-  const [incidents, setIncidents] = useState<IncidentRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(latest?.incident.id ?? null);
+function openedThisWeek(incident: IncidentRow) {
+  return Date.now() - new Date(incident.openedAt).getTime() < WEEK_MS;
+}
 
-  // Select a newly created incident as soon as it arrives.
-  const [seenLatestId, setSeenLatestId] = useState(latest?.incident.id ?? null);
-  if (latest && latest.incident.id !== seenLatestId) {
-    setSeenLatestId(latest.incident.id);
-    setSelectedId(latest.incident.id);
-  }
+function matchesFilters(incident: IncidentRow, status: StatusFilter, severity: SeverityFilter) {
+  const statusMatches = status === "all" || (status === "active") === isActive(incident);
+  return statusMatches && (severity === "all" || incident.severity === severity);
+}
+
+/** The org's incidents, newest first. Reloads when a new evaluation arrives; null until loaded. */
+function useIncidents(latest: EvaluationResult | null) {
+  const [incidents, setIncidents] = useState<IncidentRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -49,149 +91,252 @@ export function IncidentRoomView({ latest, onNewIncident }: IncidentRoomViewProp
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Couldn't load incidents.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [latest]);
+  }, [latest, attempt]);
 
+  const retry = () => {
+    setError(null);
+    setAttempt((n) => n + 1);
+  };
+  return { incidents, error, retry };
+}
+
+// ─── Pieces ──────────────────────────────────────────────────────────
+
+interface StatTileProps {
+  label: string;
+  value: number;
+  icon: LucideIcon;
+  /** Tints the icon red, for counts that need attention. */
+  alert?: boolean;
+}
+
+function StatTile({ label, value, icon: Icon, alert }: StatTileProps) {
+  return (
+    <div className="card flex items-center gap-3.5 px-4 py-4">
+      <span className={`icon-tile ${alert ? "border-rose-500/30 bg-rose-500/10 text-rose-300" : ""}`}>
+        <Icon className="h-4 w-4" />
+      </span>
+      <div className="min-w-0">
+        <p className="text-[22px] leading-none font-semibold text-fg-strong tabular-nums">{value}</p>
+        <p className="mt-1.5 truncate text-[12.5px] text-subtle">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function FilterGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-[12px] font-medium text-subtle">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function IncidentItem({ incident }: { incident: IncidentRow }) {
+  const status = STATUS_INFO[incident.status];
+  return (
+    <li className="flex items-start gap-3.5 px-5 py-4">
+      <Badge tone={SEVERITY_TONE[incident.severity]} mono className="mt-0.5">
+        {incident.severity}
+      </Badge>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
+          <h3 className="min-w-0 flex-1 text-[13.5px] leading-snug font-medium text-fg-strong [overflow-wrap:anywhere]">
+            {incident.title}
+          </h3>
+          <Badge tone={status.tone} icon={status.icon}>
+            {status.label}
+          </Badge>
+        </div>
+        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-subtle">
+          <span className="font-mono">INC-{incident.id.slice(0, 6).toUpperCase()}</span>
+          <span aria-hidden="true">·</span>
+          <time dateTime={incident.openedAt} title={formatDateTime(incident.openedAt)}>
+            Opened {formatRelativeTime(incident.openedAt)}
+          </time>
+          {incident.resolvedAt && (
+            <>
+              <span aria-hidden="true">·</span>
+              <time dateTime={incident.resolvedAt} title={formatDateTime(incident.resolvedAt)}>
+                Resolved {formatRelativeTime(incident.resolvedAt)}
+              </time>
+            </>
+          )}
+        </p>
+      </div>
+    </li>
+  );
+}
+
+function LatestEvaluation({ result }: { result: EvaluationResult }) {
+  const { incident } = result;
+  return (
+    <Card
+      title="Latest evaluation"
+      description={incident.title}
+      icon={FileText}
+      actions={
+        <Badge tone={SEVERITY_TONE[incident.severity]} mono>
+          {incident.severity}
+        </Badge>
+      }
+    >
+      {result.timeline.length > 0 && <AgentTimelineTrace timeline={result.timeline} />}
+      <MarkdownProse content={result.answer} />
+      <IncidentHypothesisPanel hypotheses={result.hypotheses} suggestedFixes={result.suggestedFixes} />
+    </Card>
+  );
+}
+
+function StatusGuide() {
+  return (
+    <Card title="Statuses" description="Where an incident is in its lifecycle." icon={Activity}>
+      <dl className="space-y-4">
+        {(Object.keys(STATUS_INFO) as Status[]).map((status) => {
+          const info = STATUS_INFO[status];
+          return (
+            <div key={status}>
+              <dt>
+                <Badge tone={info.tone} icon={info.icon}>
+                  {info.label}
+                </Badge>
+              </dt>
+              <dd className="mt-1.5 text-[12.5px] leading-relaxed text-subtle">{info.meaning}</dd>
+            </div>
+          );
+        })}
+      </dl>
+    </Card>
+  );
+}
+
+// ─── View ────────────────────────────────────────────────────────────
+
+interface IncidentsViewProps {
+  /** The evaluation just run from "New incident"; its full results are shown on top. */
+  latest: EvaluationResult | null;
+  onNewIncident: () => void;
+}
+
+/** Every incident with its severity and status, plus a guide to what those mean. */
+export function IncidentsView({ latest, onNewIncident }: IncidentsViewProps) {
+  const { incidents, error, retry } = useIncidents(latest);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+
+  // Show a just-created incident before the reload finishes.
   const all =
-    latest && !incidents.some((i) => i.id === latest.incident.id)
+    incidents && latest && !incidents.some((i) => i.id === latest.incident.id)
       ? [latest.incident, ...incidents]
       : incidents;
-  const selected = all.find((i) => i.id === selectedId) ?? all[0] ?? null;
-  const details = latest && selected?.id === latest.incident.id ? latest : null;
+  const visible = (all ?? []).filter((i) => matchesFilters(i, statusFilter, severityFilter));
+  const active = (all ?? []).filter(isActive);
+  const activeSev1 = active.filter((i) => i.severity === "SEV-1").length;
 
-  if (loading && !selected) {
-    return (
-      <div className="card">
-        <VigilLoader variant="section" label="Loading incidents…" />
-      </div>
-    );
-  }
-  if (error && !selected) return <Notice tone="error">{error}</Notice>;
-  if (!selected) {
-    return (
-      <div className="card">
-        <EmptyState
-          icon={Siren}
-          title="No incidents yet"
-          description="Declare an incident, or describe a failure in the chat, and Vigil will evaluate it."
-          action={
-            <button type="button" onClick={onNewIncident} className="btn btn-primary">
-              <Plus className="h-4 w-4" />
-              New incident
-            </button>
-          }
-        />
-      </div>
-    );
-  }
+  const clearFilters = () => {
+    setStatusFilter("all");
+    setSeverityFilter("all");
+  };
 
-  const stage = CURRENT_STAGE[selected.status];
+  const newIncidentButton = (
+    <button type="button" onClick={onNewIncident} className="btn btn-primary">
+      <Plus className="h-4 w-4" />
+      New incident
+    </button>
+  );
 
   return (
     <div className="space-y-5">
-      {all.length > 1 && (
-        <div className="dash-scroll -mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-          {all.slice(0, 8).map((incident) => {
-            const active = incident.id === selected.id;
-            return (
-              <button
-                key={incident.id}
-                type="button"
-                onClick={() => setSelectedId(incident.id)}
-                aria-pressed={active}
-                className={`flex max-w-[260px] shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[12.5px] transition-colors ${
-                  active
-                    ? "border-line-strong bg-white/[0.08] text-fg-strong"
-                    : "border-line text-muted hover:border-line-strong hover:text-fg"
-                }`}
-              >
-                <Badge tone={SEVERITY_TONE[incident.severity]} mono>
-                  {incident.severity}
-                </Badge>
-                <span className="truncate">{incident.title}</span>
-              </button>
-            );
-          })}
+      {all && all.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <StatTile label="Active incidents" value={active.length} icon={Activity} />
+          <StatTile label="Active SEV-1" value={activeSev1} icon={Siren} alert={activeSev1 > 0} />
+          <StatTile label="Opened this week" value={all.filter(openedThisWeek).length} icon={CalendarClock} />
         </div>
       )}
 
-      <section className="card p-5 sm:p-6">
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-subtle">
-          <Badge tone={SEVERITY_TONE[selected.severity]} mono>
-            {selected.severity}
-          </Badge>
-          <span className="font-mono">INC-{selected.id.slice(0, 6).toUpperCase()}</span>
-          <span aria-hidden="true">·</span>
-          <span>Opened {formatDateTime(selected.openedAt)}</span>
-        </div>
-        <h2 className="mt-2.5 text-[19px] font-semibold tracking-[-0.02em] text-fg-strong">
-          {selected.title}
-        </h2>
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="min-w-0 space-y-5">
+          {latest && <LatestEvaluation result={latest} />}
 
-        <ol className="mt-6 grid grid-cols-2 gap-3 border-t border-line pt-5 sm:grid-cols-4">
-          {STAGES.map((label, i) => {
-            const done = i < stage || selected.status === "resolved";
-            const current = !done && i === stage;
-            return (
-              <li key={label} className="flex items-center gap-2.5" aria-current={current ? "step" : undefined}>
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
-                    done
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : current
-                        ? "bg-accent/20 text-accent-fg ring-1 ring-accent/50"
-                        : "bg-white/[0.05] text-subtle"
-                  }`}
-                >
-                  {done ? <CircleCheck className="h-3.5 w-3.5" /> : i + 1}
-                </span>
-                <span
-                  className={`text-[13px] ${current ? "font-medium text-fg-strong" : done ? "text-muted" : "text-subtle"}`}
-                >
-                  {label}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-
-      {details ? (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
-          <div className="min-w-0 space-y-5">
-            <Card title="Summary" icon={FileText}>
-              <MarkdownProse content={details.answer} />
-            </Card>
-            <IncidentHypothesisPanel
-              hypotheses={details.hypotheses}
-              suggestedFixes={details.suggestedFixes}
-            />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <FilterGroup label="Status">
+              <SegmentedControl
+                label="Status"
+                size="sm"
+                options={STATUS_FILTERS}
+                value={statusFilter}
+                onChange={setStatusFilter}
+              />
+            </FilterGroup>
+            <FilterGroup label="Severity">
+              <SegmentedControl
+                label="Severity"
+                size="sm"
+                options={SEVERITY_FILTERS}
+                value={severityFilter}
+                onChange={setSeverityFilter}
+              />
+            </FilterGroup>
+            <div className="ml-auto">{newIncidentButton}</div>
           </div>
-          {details.timeline.length > 0 && (
-            <Card title="Investigation steps" icon={ListChecks} className="self-start">
-              <ol className="space-y-2.5">
-                {details.timeline.map((step, i) => (
-                  <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed text-muted">
-                    <CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400/80" />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{step}</span>
-                  </li>
-                ))}
-              </ol>
-            </Card>
+
+          {error && (
+            <Notice tone="error">
+              {error}{" "}
+              <button type="button" onClick={retry} className="cursor-pointer font-medium underline underline-offset-2">
+                Try again
+              </button>
+            </Notice>
+          )}
+
+          {all === null ? (
+            !error && (
+              <div className="card overflow-hidden">
+                <SkeletonList label="Loading incidents" />
+              </div>
+            )
+          ) : (
+            <div className="card overflow-hidden">
+              {all.length === 0 ? (
+                <EmptyState
+                  icon={Siren}
+                  title="No incidents yet"
+                  description="Declare an incident, or describe a failure in the chat, and Vigil will evaluate it."
+                  action={newIncidentButton}
+                />
+              ) : visible.length === 0 ? (
+                <EmptyState
+                  icon={SearchX}
+                  title="No incidents match these filters"
+                  description="Try another status or severity."
+                  action={
+                    <button type="button" onClick={clearFilters} className="btn btn-outline">
+                      Clear filters
+                    </button>
+                  }
+                />
+              ) : (
+                <ul className="divide-y divide-line">
+                  {visible.map((incident) => (
+                    <IncidentItem key={incident.id} incident={incident} />
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </div>
-      ) : (
-        <Notice tone="info">
-          Ranked causes and fixes appear here for incidents evaluated in this session. Earlier
-          evaluations, with their full results, are in History.
-        </Notice>
-      )}
+
+        <aside aria-label="What severities and statuses mean" className="space-y-5">
+          <SeverityGuide />
+          <StatusGuide />
+        </aside>
+      </div>
     </div>
   );
 }

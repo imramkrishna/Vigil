@@ -12,7 +12,6 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { ServicePlatformModal } from "@/components/ops/ServicePlatformModal";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Notice } from "@/components/ui/Notice";
 import { VigilLoader } from "@/components/VigilLoader";
@@ -226,6 +225,7 @@ interface VigilCopilotChatProps {
   sidebarToggle: ReactNode;
   historyCount: number;
   onOpenHistory: () => void;
+  onOpenServices: () => void;
   onNewChat: () => void;
   /** Saves the conversation to history when it is created and after each answer. */
   onConversationSync: (sync: ConversationSync) => void;
@@ -240,6 +240,7 @@ export function VigilCopilotChat({
   sidebarToggle,
   historyCount,
   onOpenHistory,
+  onOpenServices,
   onNewChat,
   onConversationSync,
 }: VigilCopilotChatProps) {
@@ -250,7 +251,6 @@ export function VigilCopilotChat({
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
-  const [addingService, setAddingService] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -310,7 +310,6 @@ export function VigilCopilotChat({
       onChangeSeverity={setSeverity}
       onSubmit={(content) => void evaluate(content, severity)}
       isGenerating={isGenerating}
-      showDisclaimer={!isEmpty}
     />
   );
 
@@ -331,7 +330,7 @@ export function VigilCopilotChat({
 
           <div className="flex items-center gap-1">
             <HeaderButton icon={History} label="History" count={historyCount} onClick={onOpenHistory} />
-            <HeaderButton icon={Server} label="Services" onClick={() => setAddingService(true)} />
+            <HeaderButton icon={Server} label="Services" onClick={onOpenServices} />
             <HeaderButton
               icon={BookOpen}
               label="Evidence"
@@ -401,7 +400,6 @@ export function VigilCopilotChat({
       </div>
 
       {evidenceOpen && <EvidenceDrawer citations={citations} onClose={() => setEvidenceOpen(false)} />}
-      {addingService && <ServicePlatformModal onClose={() => setAddingService(false)} />}
     </div>
   );
 }

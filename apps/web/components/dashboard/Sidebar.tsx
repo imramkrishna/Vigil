@@ -2,29 +2,10 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import {
-  BookOpen,
-  History,
-  LogOut,
-  MessageSquare,
-  PanelLeftClose,
-  Settings,
-  Siren,
-  SquarePen,
-  Trash,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { LogOut, MessageSquare, PanelLeftClose, Settings, SquarePen, Trash, X } from "lucide-react";
 import type { AuthUser } from "@/lib/api";
 import type { ChatThread } from "@/lib/chatHistory";
-
-export type TabId = "ask" | "history" | "incident" | "ops" | "settings";
-
-const NAV: { id: TabId; label: string; icon: LucideIcon }[] = [
-  { id: "history", label: "History", icon: History },
-  { id: "incident", label: "Incidents", icon: Siren },
-  { id: "ops", label: "Runbooks", icon: BookOpen },
-];
+import { NAV_TABS, VIEWS, type TabId } from "./views";
 
 const RECENT_LIMIT = 8;
 
@@ -100,7 +81,8 @@ export function Sidebar({
       </div>
 
       <nav aria-label="Dashboard" className="dash-scroll flex-1 space-y-0.5 overflow-y-auto px-2.5">
-        {NAV.map(({ id, label, icon: Icon }) => {
+        {NAV_TABS.map((id) => {
+          const { title: label, icon: Icon } = VIEWS[id];
           const active = tab === id;
           return (
             <button

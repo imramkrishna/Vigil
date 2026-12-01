@@ -7,7 +7,7 @@ import { Field, TextArea } from "@/components/ui/form";
 import { Modal } from "@/components/ui/Modal";
 import { Notice } from "@/components/ui/Notice";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { SEVERITY_HINT, SEVERITY_OPTIONS } from "@/components/ui/severity";
+import { SEVERITY_INFO, SEVERITY_OPTIONS } from "@/components/ui/severity";
 import type { Severity } from "@/types/vigil";
 
 interface NewIncidentModalProps {
@@ -88,7 +88,10 @@ export function NewIncidentModal({ onClose, onCreated }: NewIncidentModalProps) 
             value={severity}
             onChange={setSeverity}
           />
-          <p className="mt-1.5 text-[12.5px] text-subtle">{SEVERITY_HINT[severity]}</p>
+          <p aria-live="polite" className="mt-2 text-[12.5px] leading-relaxed text-subtle">
+            <span className="font-medium text-fg">{SEVERITY_INFO[severity].label}:</span>{" "}
+            {SEVERITY_INFO[severity].summary} For example: {SEVERITY_INFO[severity].examples}
+          </p>
         </fieldset>
 
         {error && <Notice tone="error">{error}</Notice>}

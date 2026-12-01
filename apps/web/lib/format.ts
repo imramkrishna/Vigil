@@ -1,8 +1,8 @@
-/** "Just now", "5m ago", "3h ago", then a short date like "Nov 28". */
+/** "just now", "5m ago", "3h ago", then a short date like "Nov 28". Lowercase, to read well after "Opened" or "Added". */
 export function formatRelativeTime(time: number | string): string {
   const timestamp = typeof time === "number" ? time : new Date(time).getTime();
   const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (seconds < 60) return "Just now";
+  if (seconds < 60) return "just now";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);

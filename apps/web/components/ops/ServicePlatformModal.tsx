@@ -5,6 +5,7 @@ import {
   Activity,
   Box,
   Boxes,
+  Check,
   ChevronRight,
   Cloud,
   GitBranch,
@@ -25,8 +26,10 @@ import {
   registerService,
   testServiceLogs,
   type ConnectionTestResult,
+  type ServiceRow,
 } from "@/lib/api";
-import type { DeploymentPlatform, OrgIntegrationRow } from "@/types/vigil";
+import { parseRepoSlug } from "@/lib/github";
+import type { DeploymentPlatform, OrgIntegrationRow, PlatformConfig } from "@/types/vigil";
 
 const PLATFORMS = [
   { value: "cloud_run" as const, label: "Cloud Run", icon: Cloud },
@@ -65,22 +68,51 @@ const EMPTY_CONFIG: Record<ConfigKey, string> = {
   zone: "",
 };
 
-/** "org/repo" from a GitHub URL, if it is one. */
-function parseRepoSlug(url: string): string | undefined {
-  return url.match(/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1];
+/** The form's values for a saved platform config (empty for a new service). */
+function toConfigFields(config: PlatformConfig | null | undefined): Record<ConfigKey, string> {
+  if (config?.platform === "cloud_run") {
+    return {
+      ...EMPTY_CONFIG,
+      projectId: config.projectId,
+      serviceName: config.serviceName,
+      region: config.region ?? "",
+    };
+  }
+  if (config?.platform === "gcp_vm") {
+    return {
+      ...EMPTY_CONFIG,
+      projectId: config.projectId,
+      instanceName: config.instanceName,
+      zone: config.zone ?? "",
+    };
+  }
+  return EMPTY_CONFIG;
 }
 
-/** Registers a service: its repository, owner, and where its logs live in GCP. */
-export function ServicePlatformModal({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
-  const [repoUrl, setRepoUrl] = useState("");
-  const [githubBranch, setGithubBranch] = useState("main");
-  const [owner, setOwner] = useState("");
-  const [slackChannel, setSlackChannel] = useState("");
-  const [platform, setPlatform] = useState<DeploymentPlatform>("cloud_run");
-  const [integrationId, setIntegrationId] = useState("");
-  const [config, setConfig] = useState(EMPTY_CONFIG);
+function toTier(tier: number | undefined): 1 | 2 | 3 {
+  return tier === 2 || tier === 3 ? tier : 1;
+}
+
+interface ServicePlatformModalProps {
+  /** The service to edit. Omit it to add a new one. */
+  service?: ServiceRow;
+  onClose: () => void;
+}
+
+/** Adds or edits a service: its repository, owner, and where its logs live in GCP. */
+export function ServicePlatformModal({ service, onClose }: ServicePlatformModalProps) {
+  const saved = service?.platformConfig;
+  const [name, setName] = useState(service?.name ?? "");
+  const [tier, setTier] = useState(toTier(service?.tier));
+  const [repoUrl, setRepoUrl] = useState(service?.repoUrl ?? "");
+  const [githubBranch, setGithubBranch] = useState(service?.githubBranch || "main");
+  const [owner, setOwner] = useState(service?.owner ?? "");
+  const [slackChannel, setSlackChannel] = useState(service?.slackChannel ?? "");
+  const [platform, setPlatform] = useState<DeploymentPlatform>(
+    saved?.platform === "gcp_vm" ? "gcp_vm" : "cloud_run"
+  );
+  const [integrationId, setIntegrationId] = useState(service?.integrationId ?? "");
+  const [config, setConfig] = useState(() => toConfigFields(saved));
   const [integrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -158,8 +190,12 @@ export function ServicePlatformModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="Add service"
-      description="Link a service to its repository and its Google Cloud logs."
+      title={service ? `Edit ${service.name}` : "Add service"}
+      description={
+        service
+          ? "Update where this service's logs and code live."
+          : "Link a service to its repository and its Google Cloud logs."
+      }
       icon={Server}
       size="lg"
       onClose={onClose}
@@ -170,8 +206,14 @@ export function ServicePlatformModal({ onClose }: { onClose: () => void }) {
             Cancel
           </button>
           <button type="submit" disabled={saving || !name.trim()} className="btn btn-primary">
-            {saving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            {saving ? "Saving…" : "Add service"}
+            {saving ? (
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+            ) : service ? (
+              <Check className="h-4 w-4" />
+            ) : (
+              <Plus className="h-4 w-4" />
+            )}
+            {saving ? "Saving…" : service ? "Save changes" : "Add service"}
           </button>
         </>
       }
@@ -180,15 +222,21 @@ export function ServicePlatformModal({ onClose }: { onClose: () => void }) {
         {/* Service */}
         <section className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
-            <Field label="Name" htmlFor="svc-name">
+            <Field
+              label="Name"
+              htmlFor="svc-name"
+              hint={service ? "A service's name can't be changed." : undefined}
+            >
               <TextInput
                 id="svc-name"
                 icon={Box}
                 required
-                autoFocus
+                autoFocus={!service}
+                readOnly={Boolean(service)}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="checkout-api"
+                aria-describedby={service ? "svc-name-hint" : undefined}
               />
             </Field>
             <Field label="Tier" htmlFor="svc-tier">
