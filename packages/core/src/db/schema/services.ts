@@ -11,71 +11,22 @@ import {
 import { orgIntegrations } from "./integrations";
 import { orgs } from "./tenancy";
 
-export const DEPLOYMENT_PLATFORMS = [
-  "cloud_run",
-  "gcp_vm",
-  "aws_lambda",
-  "aws_ec2",
-  "render",
-  "vercel",
-  "vps",
-  "custom",
-] as const;
+export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm"] as const;
 export type DeploymentPlatform = (typeof DEPLOYMENT_PLATFORMS)[number];
 
+/** Where a service's logs live in Google Cloud Logging. */
 export type PlatformConfig =
   | {
       platform: "cloud_run";
-      logUrl?: string;
       projectId: string;
       serviceName: string;
       region?: string;
     }
   | {
       platform: "gcp_vm";
-      logUrl?: string;
       projectId: string;
-      instanceName?: string;
-      instanceId?: string;
-      zone: string;
-      logName?: string;
-    }
-  | {
-      platform: "aws_lambda";
-      logUrl?: string;
-      region: string;
-      functionName: string;
-      logGroupName?: string;
-    }
-  | {
-      platform: "aws_ec2";
-      logUrl?: string;
-      region: string;
-      logGroupName: string;
-      instanceId?: string;
-    }
-  | {
-      platform: "render";
-      logUrl?: string;
-      serviceId: string;
-      ownerId?: string;
-    }
-  | {
-      platform: "vercel";
-      logUrl?: string;
-      projectId: string;
-      teamId?: string;
-      deploymentId?: string;
-    }
-  | {
-      platform: "vps";
-      logUrl?: string;
-      hostname?: string;
-      unitName?: string;
-    }
-  | {
-      platform: "custom";
-      logUrl: string;
+      instanceName: string;
+      zone?: string;
     };
 
 export const opsServices = pgTable(
@@ -95,7 +46,6 @@ export const opsServices = pgTable(
     repoUrl: text("repo_url"),
     githubBranch: text("github_branch").default("main"),
     platform: text("platform", { enum: DEPLOYMENT_PLATFORMS }),
-    logUrl: text("log_url"),
     platformConfig: jsonb("platform_config").$type<PlatformConfig>(),
   },
   (t) => [

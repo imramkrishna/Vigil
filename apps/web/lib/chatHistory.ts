@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import {
   clearChats,
   deleteChat,
@@ -10,48 +10,71 @@ import {
   type ConversationMessageRow,
   type ConversationRow,
 } from "./api";
-import type { ChatTurn, Mode } from "../types/vigil";
+import { formatClockTime } from "./format";
+import type { ChatTurn } from "../types/vigil";
 
+/** A saved conversation, shared by the sidebar and the history view. */
 export interface ChatThread {
   /** Database conversation UUID */
   id: string;
   /** LangGraph checkpoint thread_id */
   threadId: string;
   title: string;
-  mode: Mode;
   turns: ChatTurn[];
   messageCount: number;
   lastMessagePreview?: string | null;
-  messagesLoaded?: boolean;
+  /** False until the full message list has been fetched. */
+  messagesLoaded: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
-const EMPTY_THREADS: ChatThread[] = [];
+// ─── Store ───────────────────────────────────────────────────────────
 
+const EMPTY: ChatThread[] = [];
 const listeners = new Set<() => void>();
-let threadsState: ChatThread[] = EMPTY_THREADS;
-
-function notifyAll() {
-  listeners.forEach((fn) => fn());
-}
+let threads: ChatThread[] = EMPTY;
 
 function setThreads(next: ChatThread[]) {
-  threadsState = [...next].sort((a, b) => b.updatedAt - a.updatedAt);
-  notifyAll();
+  threads = [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+  listeners.forEach((notify) => notify());
 }
 
-export function mapMessageToTurn(msg: ConversationMessageRow): ChatTurn {
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** All saved conversations, newest first. */
+export function useChatHistory(): ChatThread[] {
+  return useSyncExternalStore(
+    subscribe,
+    () => threads,
+    () => EMPTY
+  );
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────
+
+/** One-line plain-text preview of a markdown message. */
+export function toPreviewText(markdown: string, maxLength = 140): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, "[code]")
+    .replace(/[#>*`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function toTurn(msg: ConversationMessageRow): ChatTurn {
   const meta = msg.metadata ?? {};
   return {
     id: msg.id,
     role: msg.role,
-    mode: "incident",
     content: msg.content,
-    createdAt: new Date(msg.createdAt).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
+    createdAt: formatClockTime(msg.createdAt),
     confidence: msg.confidence ?? undefined,
     grounded: msg.grounded ?? undefined,
     timeline: meta.timeline,
@@ -61,15 +84,11 @@ export function mapMessageToTurn(msg: ConversationMessageRow): ChatTurn {
   };
 }
 
-function mapConversationRow(
-  row: ConversationRow,
-  existing?: ChatThread
-): ChatThread {
+function toThread(row: ConversationRow, existing?: ChatThread): ChatThread {
   return {
     id: row.id,
     threadId: row.threadId,
     title: row.title || "New evaluation",
-    mode: "incident",
     turns: existing?.turns ?? [],
     messageCount: row.messageCount ?? existing?.turns.length ?? 0,
     lastMessagePreview: row.lastMessagePreview ?? existing?.lastMessagePreview,
@@ -79,127 +98,88 @@ function mapConversationRow(
   };
 }
 
-export async function loadChatThreads(): Promise<ChatThread[]> {
+// ─── Actions ─────────────────────────────────────────────────────────
+
+export async function loadChatThreads(): Promise<void> {
   try {
     const rows = await listChats();
-    const existingById = new Map(threadsState.map((t) => [t.id, t]));
-    const next = rows.map((row) =>
-      mapConversationRow(row, existingById.get(row.id))
-    );
-    setThreads(next);
-    return next;
+    const existingById = new Map(threads.map((t) => [t.id, t]));
+    setThreads(rows.map((row) => toThread(row, existingById.get(row.id))));
   } catch {
-    return threadsState;
+    // Keep whatever is already loaded.
   }
 }
 
-export async function loadChatThreadMessages(
-  conversationId: string
-): Promise<ChatThread | null> {
+export async function loadChatThreadMessages(conversationId: string): Promise<ChatThread> {
   const { conversation, messages } = await getChat(conversationId);
-  const turns = messages.map(mapMessageToTurn);
+  const turns = messages.map(toTurn);
   const loaded: ChatThread = {
-    id: conversation.id,
-    threadId: conversation.threadId,
-    title: conversation.title || "New evaluation",
-    mode: "incident",
+    ...toThread(conversation),
     turns,
     messageCount: Math.max(conversation.messageCount, turns.length),
-    lastMessagePreview: conversation.lastMessagePreview,
     messagesLoaded: true,
-    createdAt: new Date(conversation.createdAt).getTime(),
-    updatedAt: new Date(conversation.updatedAt).getTime(),
   };
-
-  const others = threadsState.filter((t) => t.id !== loaded.id);
-  setThreads([loaded, ...others]);
+  setThreads([loaded, ...threads.filter((t) => t.id !== loaded.id)]);
   return loaded;
 }
 
+/** Saves the latest turns of a conversation to the in-memory store. */
 export function upsertChatThread(params: {
   id: string;
   threadId: string;
   turns: ChatTurn[];
-  mode: Mode;
   title?: string;
 }) {
   const now = Date.now();
-  const existing = threadsState.find((t) => t.id === params.id);
-  const lastTurn = params.turns[params.turns.length - 1];
-  const preview = lastTurn?.content
-    ? lastTurn.content
-        .replace(/```[\s\S]*?```/g, "[code]")
-        .replace(/[#>*`]/g, "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 140)
-    : existing?.lastMessagePreview;
+  const existing = threads.find((t) => t.id === params.id);
+  const lastTurn = params.turns.at(-1);
 
-  const nextThread: ChatThread = {
+  const next: ChatThread = {
     id: params.id,
     threadId: params.threadId,
-    title: params.title?.trim() || existing?.title || "New chat",
-    mode: params.mode,
+    title: params.title?.trim() || existing?.title || "New evaluation",
     turns: params.turns,
     messageCount: Math.max(params.turns.length, existing?.messageCount ?? 0),
-    lastMessagePreview: preview,
+    lastMessagePreview: lastTurn ? toPreviewText(lastTurn.content) : existing?.lastMessagePreview,
     messagesLoaded: true,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
-
-  setThreads([nextThread, ...threadsState.filter((t) => t.id !== params.id)]);
+  setThreads([next, ...threads.filter((t) => t.id !== params.id)]);
 }
 
-export async function renameChatThread(id: string, nextTitle: string) {
-  const clean = nextTitle.trim();
+/** Applies a change optimistically and rolls it back if the request fails. */
+async function optimistic(next: ChatThread[], request: () => Promise<unknown>) {
+  const previous = threads;
+  setThreads(next);
+  try {
+    await request();
+  } catch {
+    setThreads(previous);
+  }
+}
+
+export function renameChatThread(id: string, title: string) {
+  const clean = title.trim();
   if (!clean) return;
-  const previous = threadsState;
-  setThreads(
-    threadsState.map((t) => (t.id === id ? { ...t, title: clean } : t))
+  void optimistic(
+    threads.map((t) => (t.id === id ? { ...t, title: clean } : t)),
+    () => renameChat(id, clean)
   );
-  try {
-    await renameChat(id, clean);
-  } catch {
-    setThreads(previous);
-  }
 }
 
-export async function deleteChatThread(id: string) {
-  const previous = threadsState;
-  setThreads(threadsState.filter((t) => t.id !== id));
-  try {
-    await deleteChat(id);
-  } catch {
-    setThreads(previous);
-  }
+export function deleteChatThread(id: string) {
+  void optimistic(
+    threads.filter((t) => t.id !== id),
+    () => deleteChat(id)
+  );
 }
 
-export async function clearChatThreads() {
-  const previous = threadsState;
-  setThreads(EMPTY_THREADS);
-  try {
-    await clearChats();
-  } catch {
-    setThreads(previous);
-  }
+export function clearChatThreads() {
+  void optimistic(EMPTY, clearChats);
 }
 
+/** Forgets cached conversations (on sign-out). */
 export function resetChatHistoryCache() {
-  threadsState = EMPTY_THREADS;
-  notifyAll();
-}
-
-export function useChatHistory(): ChatThread[] {
-  const subscribe = useCallback((listener: () => void) => {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  }, []);
-
-  const getSnapshot = useCallback(() => threadsState, []);
-  const getServerSnapshot = useCallback(() => EMPTY_THREADS, []);
-
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  setThreads(EMPTY);
 }

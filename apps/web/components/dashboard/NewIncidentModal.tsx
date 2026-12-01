@@ -1,0 +1,98 @@
+"use client";
+
+import { useState, type SubmitEvent } from "react";
+import { LoaderCircle, Siren, Sparkles } from "lucide-react";
+import { createIncident, type EvaluationResult } from "@/lib/api";
+import { Field, TextArea } from "@/components/ui/form";
+import { Modal } from "@/components/ui/Modal";
+import { Notice } from "@/components/ui/Notice";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { SEVERITY_HINT, SEVERITY_OPTIONS } from "@/components/ui/severity";
+import type { Severity } from "@/types/vigil";
+
+interface NewIncidentModalProps {
+  onClose: () => void;
+  onCreated: (result: EvaluationResult) => void;
+}
+
+/** Declares an incident and runs a failure evaluation on it. */
+export function NewIncidentModal({ onClose, onCreated }: NewIncidentModalProps) {
+  const [summary, setSummary] = useState("");
+  const [severity, setSeverity] = useState<Severity>("SEV-2");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const text = summary.trim();
+    if (!text || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      onCreated(
+        await createIncident({ title: text.slice(0, 100), severity, symptomSummary: text })
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The evaluation failed. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="New incident"
+      description="Vigil will check recent deploys, live logs and your runbooks."
+      icon={Siren}
+      onClose={onClose}
+      onSubmit={submit}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="btn btn-ghost">
+            Cancel
+          </button>
+          <button type="submit" disabled={submitting || !summary.trim()} className="btn btn-accent">
+            {submitting ? (
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
+            )}
+            {submitting ? "Investigating…" : "Start investigation"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        <Field
+          label="What's failing?"
+          htmlFor="incident-summary"
+          hint="Name the service, the error, and when it started."
+        >
+          <TextArea
+            id="incident-summary"
+            autoFocus
+            required
+            rows={3}
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            placeholder="checkout-api returns 502s in eu-west-1 since the 14:05 deploy"
+            aria-describedby="incident-summary-hint"
+          />
+        </Field>
+
+        <fieldset>
+          <legend className="mb-1.5 text-[13px] font-medium text-fg">Severity</legend>
+          <SegmentedControl
+            label="Severity"
+            options={SEVERITY_OPTIONS}
+            value={severity}
+            onChange={setSeverity}
+          />
+          <p className="mt-1.5 text-[12.5px] text-subtle">{SEVERITY_HINT[severity]}</p>
+        </fieldset>
+
+        {error && <Notice tone="error">{error}</Notice>}
+      </div>
+    </Modal>
+  );
+}

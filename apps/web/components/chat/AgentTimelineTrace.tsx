@@ -1,108 +1,48 @@
-"use client";
+import { ChevronRight, CircleCheck, Terminal } from "lucide-react";
 
-import React, { useState } from "react";
-import { ChevronRight, Terminal, Search, ShieldCheck, Cpu, Check } from "lucide-react";
+/** The step the graph records after its tool calls, e.g. "Called tools: getRecentDeploys, fetchLogs". */
+const TOOL_CALLS = /^Called tools: (.+)$/;
 
-interface AgentTimelineTraceProps {
-  timeline?: string[];
-  isRunning?: boolean;
-  defaultExpanded?: boolean;
-}
-
-export const AgentTimelineTrace: React.FC<AgentTimelineTraceProps> = ({
-  timeline = [],
-  isRunning = false,
-  defaultExpanded = false,
-}) => {
-  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
-
-  if ((!timeline || timeline.length === 0) && !isRunning) {
-    return null;
-  }
-
-  const getStepIcon = (step: string) => {
-    const s = step.toLowerCase();
-    if (s.includes("classif") || s.includes("intent")) {
-      return <Cpu className="h-3.5 w-3.5 text-[#7c7e87]" aria-hidden="true" />;
-    }
-    if (s.includes("tool") || s.includes("fetch") || s.includes("deploy") || s.includes("logs")) {
-      return <Terminal className="h-3.5 w-3.5 text-[#7c7e87]" aria-hidden="true" />;
-    }
-    if (s.includes("search") || s.includes("runbook") || s.includes("rag")) {
-      return <Search className="h-3.5 w-3.5 text-[#7c7e87]" aria-hidden="true" />;
-    }
-    if (s.includes("ground") || s.includes("verif") || s.includes("valid")) {
-      return <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" aria-hidden="true" />;
-    }
-    return <Check className="h-3.5 w-3.5 text-[#7c7e87]" aria-hidden="true" />;
-  };
+function Step({ text }: { text: string }) {
+  const called = text.match(TOOL_CALLS)?.[1];
+  const tools = called && called !== "none" ? called.split(", ") : null;
+  const Icon = tools ? Terminal : CircleCheck;
 
   return (
-    <div className="mb-3">
-      <button
-        type="button"
-        onClick={() => setIsExpanded((v) => !v)}
-        aria-expanded={isExpanded}
-        className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 -ml-2 text-[12.5px] font-medium text-[#8a8c95] transition-colors hover:bg-white/[0.04] hover:text-[#d8dae0]"
-      >
-        {isRunning && (
-          <span className="h-1.5 w-1.5 rounded-full bg-[#e56b4e] animate-pulse" aria-hidden="true" />
-        )}
-        <span>
-          {isRunning
-            ? "Investigating…"
-            : `Ran ${timeline.length} ${timeline.length === 1 ? "step" : "steps"}`}
+    <li className="flex items-start gap-2.5 text-[12.5px] leading-relaxed text-muted">
+      <Icon className="mt-[3px] h-3.5 w-3.5 shrink-0 text-subtle" />
+      {tools ? (
+        <span className="flex flex-wrap items-center gap-1.5">
+          Called
+          {tools.map((tool) => (
+            <code
+              key={tool}
+              className="rounded bg-white/[0.06] px-1.5 py-px font-mono text-[11.5px] text-fg"
+            >
+              {tool}
+            </code>
+          ))}
         </span>
-        <ChevronRight
-          className={`h-3.5 w-3.5 text-[#6b6d76] transition-transform duration-150 ${
-            isExpanded ? "rotate-90 text-[#94969e]" : ""
-          }`}
-          aria-hidden="true"
-        />
-      </button>
-
-      {isExpanded && (
-        <div className="dash-rise mt-1.5 ml-1.5 border-l border-white/[0.08] pl-3.5 py-1">
-          <ol className="space-y-2">
-            {timeline.map((step, idx) => (
-              <li
-                key={idx}
-                className="flex items-start gap-2.5 text-[12.5px] leading-relaxed text-[#9b9ca3]"
-              >
-                <span className="mt-0.5 shrink-0">{getStepIcon(step)}</span>
-                <span className="min-w-0 break-words">
-                  {step
-                    .split(/(tools:[^,\n]+|service=[^\s,)]+|intent=[^\s,)]+)/gi)
-                    .map((part, pIdx) => {
-                      if (
-                        part.startsWith("service=") ||
-                        part.startsWith("intent=") ||
-                        part.startsWith("tools:")
-                      ) {
-                        return (
-                          <code
-                            key={pIdx}
-                            className="font-mono-only rounded bg-white/[0.05] px-1 py-px text-[11.5px] text-[#dcdde3]"
-                          >
-                            {part}
-                          </code>
-                        );
-                      }
-                      return <span key={pIdx}>{part}</span>;
-                    })}
-                </span>
-              </li>
-            ))}
-          </ol>
-
-          {isRunning && (
-            <div className="mt-2 flex items-center gap-2 text-[12px] text-[#7c7e87]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#e56b4e] animate-pulse" />
-              <span>Synthesizing tool outputs…</span>
-            </div>
-          )}
-        </div>
+      ) : (
+        <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
       )}
-    </div>
+    </li>
   );
-};
+}
+
+/** Collapsed list of the steps the agent ran for an answer. */
+export function AgentTimelineTrace({ timeline }: { timeline: string[] }) {
+  return (
+    <details className="group mb-3">
+      <summary className="-ml-2 flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 py-1 text-[12.5px] font-medium text-subtle transition-colors hover:bg-white/[0.04] hover:text-fg [&::-webkit-details-marker]:hidden">
+        Ran {timeline.length} {timeline.length === 1 ? "step" : "steps"}
+        <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
+      </summary>
+      <ol className="dash-rise mt-1.5 ml-1.5 space-y-2 border-l border-line py-1 pl-3.5">
+        {timeline.map((step, i) => (
+          <Step key={i} text={step} />
+        ))}
+      </ol>
+    </details>
+  );
+}

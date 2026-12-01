@@ -2,12 +2,12 @@ import { tool, type StructuredToolInterface } from "@langchain/core/tools";
 import { z } from "zod";
 import {
   fetchGitHubDeploysForOrg,
-  fetchLiveLogs,
-  fetchLogs,
-  getLogsByTimestamp,
   getRecentDeploys,
   getServiceByName,
   hybridSearch,
+  LOG_LEVELS,
+  queryServiceLogs,
+  type LogEntry,
 } from "@vigil/core";
 import type { RetrievedChunk } from "./state";
 
@@ -22,6 +22,15 @@ function wrapLogs(items: Row[]) {
     JSON.stringify(items)
   );
 }
+
+function minutesAgo(minutes: number): Date {
+  return new Date(Date.now() - minutes * 60_000);
+}
+
+const serviceParam = z
+  .string()
+  .min(1)
+  .describe("Registered service name (use lookup_service if unsure)");
 
 /**
  * Builds the agent's tools for one organization.
@@ -105,51 +114,50 @@ export function createVigilTools(orgId: string) {
     },
   );
 
+  /** Keeps the rows for citations and formats them for the model. */
+  function logsResult(rows: LogEntry[], whenEmpty: string) {
+    collected.logs.push(...(rows as unknown as Row[]));
+    return rows.length > 0 ? wrapLogs(rows as unknown as Row[]) : whenEmpty;
+  }
+
   const fetchLiveLogsTool = tool(
-    async ({ service, level, lines }) => {
-      const rows = await fetchLiveLogs({
-        orgId,
-        service,
-        level,
-        lines: lines ?? 20,
-      });
-      collected.logs.push(...(rows as unknown as Row[]));
-      if (rows.length === 0) return "No live log lines found.";
-      return wrapLogs(rows as unknown as Row[]);
-    },
+    async ({ service, level, lines }) =>
+      logsResult(
+        await queryServiceLogs({ orgId, service, level, limit: lines ?? 20 }),
+        "No log lines in the last 5 minutes.",
+      ),
     {
       name: "fetch_live_logs",
       description:
-        "Fetch the latest real-time tail of application/service logs (last N lines). Use to inspect current errors, stack traces, or warnings after a deployment.",
+        "Fetch a service's latest log lines (last 5 minutes) from Google Cloud Logging. Use to inspect current errors, stack traces, or warnings after a deployment.",
       schema: z.object({
-        service: z.string().optional(),
-        level: z.enum(["debug", "info", "warn", "error", "fatal"]).optional(),
+        service: serviceParam,
+        level: z.enum(LOG_LEVELS).optional(),
         lines: z.number().int().min(1).max(100).optional(),
       }),
     },
   );
 
   const fetchLogsTool = tool(
-    async ({ service, level, keyword, sinceMinutes, limit }) => {
-      const rows = await fetchLogs({
-        orgId,
-        service,
-        level,
-        keyword,
-        sinceMinutes: sinceMinutes ?? 60,
-        limit: limit ?? 25,
-      });
-      collected.logs.push(...(rows as unknown as Row[]));
-      if (rows.length === 0) return "No matching log entries found.";
-      return wrapLogs(rows as unknown as Row[]);
-    },
+    async ({ service, level, keyword, sinceMinutes, limit }) =>
+      logsResult(
+        await queryServiceLogs({
+          orgId,
+          service,
+          level,
+          keyword,
+          start: minutesAgo(sinceMinutes ?? 60),
+          limit: limit ?? 25,
+        }),
+        "No matching log entries found.",
+      ),
     {
       name: "fetch_logs",
       description:
-        "Search and filter historical service logs over a relative time window by service, severity level, and keyword.",
+        "Search a service's recent logs over a relative time window (sinceMinutes), filtered by severity level and keyword.",
       schema: z.object({
-        service: z.string().optional(),
-        level: z.enum(["debug", "info", "warn", "error", "fatal"]).optional(),
+        service: serviceParam,
+        level: z.enum(LOG_LEVELS).optional(),
         keyword: z.string().optional(),
         sinceMinutes: z.number().int().min(1).max(1440).optional(),
         limit: z.number().int().min(1).max(100).optional(),
@@ -158,31 +166,28 @@ export function createVigilTools(orgId: string) {
   );
 
   const getLogsByTimestampTool = tool(
-    async ({ service, startTime, endTime, level, keyword, limit }) => {
-      const rows = await getLogsByTimestamp({
-        orgId,
-        service,
-        startTime,
-        endTime,
-        level,
-        keyword,
-        limit: limit ?? 50,
-      });
-      collected.logs.push(...(rows as unknown as Row[]));
-      if (rows.length === 0) {
-        return `No log entries found for "${service}" between ${startTime} and ${endTime ?? "now"}.`;
-      }
-      return wrapLogs(rows as unknown as Row[]);
-    },
+    async ({ service, startTime, endTime, level, keyword, limit }) =>
+      logsResult(
+        await queryServiceLogs({
+          orgId,
+          service,
+          start: new Date(startTime),
+          end: endTime ? new Date(endTime) : undefined,
+          level,
+          keyword,
+          limit: limit ?? 50,
+        }),
+        `No log entries found for "${service}" between ${startTime} and ${endTime ?? "now"}.`,
+      ),
     {
       name: "get_logs_by_timestamp",
       description:
-        "Query service logs within an exact ISO-8601 [startTime, endTime] window (e.g., 5 minutes before to 15 minutes after a deploy). Supports Cloud Run, GCP VM, AWS Lambda, AWS EC2, Render, Vercel, and VPS.",
+        "Query a service's logs within an exact ISO-8601 [startTime, endTime] window (e.g., 5 minutes before to 15 minutes after a deploy). Reads Cloud Run and GCP VM logs from Google Cloud Logging.",
       schema: z.object({
-        service: z.string().min(1).describe("Target service name"),
+        service: serviceParam,
         startTime: z.string().min(1).describe("ISO-8601 start timestamp"),
         endTime: z.string().optional().describe("ISO-8601 end timestamp (defaults to now)"),
-        level: z.enum(["debug", "info", "warn", "error", "fatal"]).optional(),
+        level: z.enum(LOG_LEVELS).optional(),
         keyword: z.string().optional(),
         limit: z.number().int().min(1).max(100).optional(),
       }),

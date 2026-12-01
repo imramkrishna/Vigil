@@ -3,101 +3,59 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowRightIcon, GitHubIcon, GITHUB_URL } from "@/components/Icons";
+import { ArrowRight } from "lucide-react";
+import { GitHubIcon, GITHUB_URL } from "@/components/Icons";
 
-export function TerminalPromptGlyph({
-  className = "h-3.5 w-3.5",
-}: {
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M3.25 5.25L6.5 8l-3.25 2.75M8.25 11h4.5"
-      />
-    </svg>
-  );
-}
+const LINKS = [
+  { href: "/#features", label: "Features" },
+  { href: "/#how-it-works", label: "How it works" },
+  { href: "/#security", label: "Security" },
+];
 
-const AUTHENTICATED_PREFIXES = ["/dashboard", "/workspace", "/console"];
-
+/** Floating marketing nav. The dashboard has its own sidebar, so it is hidden there. */
 export function Navbar() {
   const pathname = usePathname();
-
-  // Do not render floating marketing pill navbar on dashboard or user-authenticated routes
-  if (
-    pathname &&
-    AUTHENTICATED_PREFIXES.some((prefix) => pathname.startsWith(prefix))
-  ) {
-    return null;
-  }
+  if (pathname?.startsWith("/dashboard")) return null;
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-5 z-50 mx-auto flex max-w-[1440px] justify-center px-4 sm:px-6">
+    <header className="pointer-events-none fixed inset-x-0 top-4 z-50 flex justify-center px-4">
       <nav
-        aria-label="Primary navigation"
-        className="floating-pill-nav pointer-events-auto flex w-full max-w-[900px] items-center justify-between rounded-full px-4 py-2"
+        aria-label="Primary"
+        className="glass pointer-events-auto flex w-full max-w-[920px] items-center justify-between rounded-full py-1.5 pr-1.5 pl-4"
       >
-        {/* Left: Warm Logo Glyph + White Wordmark */}
-        <Link href="/" className="flex items-center gap-2.5 pl-1">
-          <Image
-            src="/vigil.svg"
-            alt="Vigil logo"
-            width={22}
-            height={22}
-            className="h-5.5 w-5.5 object-contain"
-            priority
-          />
-          <span className="text-[15px] font-semibold tracking-tight text-white">
-            Vigil
-          </span>
+        <Link href="/" className="flex items-center gap-2 rounded-full">
+          <Image src="/vigil.svg" alt="" width={22} height={22} priority className="h-[22px] w-[22px]" />
+          <span className="text-[15px] font-semibold tracking-tight text-fg-strong">Vigil</span>
         </Link>
 
-        {/* Center: Muted #9c9c9d 14px/500 Inter Links */}
-        <div className="hidden items-center gap-7 text-[14px] font-medium text-[#9c9c9d] md:flex">
-          <Link
-            href="/#features"
-            className="transition-colors hover:text-white"
-          >
-            Features
-          </Link>
-          <Link
-            href="/#how-it-works"
-            className="transition-colors hover:text-white"
-          >
-            How it works
-          </Link>
+        <div className="hidden items-center gap-0.5 md:flex">
+          {LINKS.map((link) => (
+            <Link
+              key={link.href}
+              href={link.href}
+              className="rounded-full px-3 py-1.5 text-[13.5px] font-medium text-muted transition-colors hover:bg-white/[0.05] hover:text-fg-strong"
+            >
+              {link.label}
+            </Link>
+          ))}
         </div>
 
-        {/* Right: Muted 'Log in' + Near-White 'Open Console' Keycap Pill */}
-        <div className="flex items-center gap-3.5">
+        <div className="flex items-center gap-1">
           <a
             href={GITHUB_URL}
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Vigil on GitHub"
-            className="text-[#9c9c9d] transition-colors hover:text-white"
+            className="btn btn-ghost btn-icon btn-sm rounded-full"
           >
-            <GitHubIcon className="h-[19px] w-[19px]" />
+            <GitHubIcon className="h-[18px] w-[18px]" />
           </a>
-          <Link
-            href="/login"
-            className="hidden text-[14px] font-medium text-[#9c9c9d] transition-colors hover:text-white sm:inline-block"
-          >
+          <Link href="/login" className="btn btn-ghost btn-sm hidden rounded-full sm:inline-flex">
             Log in
           </Link>
-          <Link href="/signup" className="nav-download-pill">
-            <span>Get started</span>
-            <ArrowRightIcon className="h-3.5 w-3.5" />
+          <Link href="/signup" className="btn btn-primary btn-sm rounded-full">
+            Get started
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
       </nav>

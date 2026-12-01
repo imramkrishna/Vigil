@@ -1,47 +1,55 @@
-import React from "react";
+import type { CSSProperties } from "react";
 
-interface AuroraBackgroundProps {
-  intensity?: "full" | "subtle";
-}
+/** Slow-moving warm glows (crimson → coral → amber) behind the page header. */
+const BLADES = [
+  {
+    position: "-top-28 left-[calc(50%-560px)] h-[420px] w-[1120px]",
+    colors: "rgb(255 47 58 / 0.5), rgb(255 107 74 / 0.32) 40%, rgb(255 179 71 / 0.12) 72%",
+    tilt: "-24deg",
+    dx: "34px",
+    dy: "-18px",
+    duration: "18s",
+  },
+  {
+    position: "-right-44 top-16 h-[360px] w-[900px]",
+    colors: "rgb(255 47 58 / 0.4), rgb(255 107 74 / 0.28) 40%, rgb(255 179 71 / 0.12) 70%",
+    tilt: "-17deg",
+    dx: "-38px",
+    dy: "22px",
+    duration: "22s",
+  },
+  {
+    position: "-left-44 top-40 h-[340px] w-[860px]",
+    colors: "rgb(255 47 58 / 0.36), rgb(255 107 74 / 0.24) 42%, rgb(255 179 71 / 0.1) 74%",
+    tilt: "-31deg",
+    dx: "36px",
+    dy: "24px",
+    duration: "26s",
+  },
+];
 
-export function AuroraBackground({
-  intensity = "full",
-}: AuroraBackgroundProps) {
-  const opacityClass = intensity === "subtle" ? "opacity-65" : "opacity-100";
-
+export function AuroraBackground() {
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none fixed inset-0 z-0 overflow-hidden ${opacityClass}`}
+      className="pointer-events-none absolute inset-x-0 top-0 h-[900px] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_50%,transparent)]"
     >
-      {/* Diagonal Warm Light-Blades (Crimson #ff2f3a -> Coral #ff6b4a -> Amber #ffb347) */}
-      <div className="aurora-blade aurora-blade-1" />
-      <div className="aurora-blade aurora-blade-2" />
-      <div className="aurora-blade aurora-blade-3" />
-      <div className="aurora-blade aurora-blade-4" />
-
-      {/* Subtle SVG feTurbulence Film-Grain */}
-      <svg className="absolute inset-0 h-full w-full opacity-[0.18] mix-blend-overlay">
-        <filter id="vigil-grain">
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency="0.82"
-            numOctaves="4"
-            stitchTiles="stitch"
-          />
-          <feColorMatrix type="saturate" values="0" />
-        </filter>
-        <rect width="100%" height="100%" filter="url(#vigil-grain)" />
-      </svg>
-
-      {/* Radial Vignette into #07080a Ground */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background:
-            "radial-gradient(circle at 50% 24%, rgba(7, 8, 10, 0.08) 0%, rgba(7, 8, 10, 0.62) 64%, #07080a 94%)",
-        }}
-      />
+      {BLADES.map((blade) => (
+        <div
+          key={blade.position}
+          className={`aurora-blade ${blade.position}`}
+          style={
+            {
+              background: `radial-gradient(ellipse 66% 50% at 50% 50%, ${blade.colors}, transparent 100%)`,
+              "--tilt": blade.tilt,
+              "--dx": blade.dx,
+              "--dy": blade.dy,
+              "--duration": blade.duration,
+            } as CSSProperties
+          }
+        />
+      ))}
+      <div className="grid-backdrop absolute inset-0" />
     </div>
   );
 }

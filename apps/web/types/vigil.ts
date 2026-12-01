@@ -1,32 +1,14 @@
-export type Mode = "incident";
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type Confidence = "high" | "medium" | "low";
-export type DeploymentPlatform =
-  | "cloud_run"
-  | "gcp_vm"
-  | "aws_lambda"
-  | "aws_ec2"
-  | "render"
-  | "vercel"
-  | "vps"
-  | "custom";
-
-export type IntegrationProvider = "gcp" | "aws" | "render" | "vercel" | "vps";
-export type IntegrationAuthMethod =
-  | "iam_delegation"
-  | "sts_assume_role"
-  | "service_account_json"
-  | "api_key"
-  | "ingest_token";
+export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
+export type DeploymentPlatform = "cloud_run" | "gcp_vm";
 export type IntegrationStatus = "pending" | "connected" | "error";
 
+/** A saved GCP connection. The service account key itself is never returned by the API. */
 export interface OrgIntegrationRow {
   id: string;
-  orgId: string;
-  provider: IntegrationProvider;
   name: string;
-  authMethod: IntegrationAuthMethod;
-  publicConfig: Record<string, unknown>;
+  publicConfig: { projectId?: string; clientEmail?: string };
   status: IntegrationStatus;
   lastVerifiedAt: string | null;
   lastError: string | null;
@@ -39,7 +21,7 @@ export interface ServiceLogEntry {
   timestamp: string;
   service: string;
   platform?: DeploymentPlatform;
-  level: "debug" | "info" | "warn" | "error" | "fatal";
+  level: LogLevel;
   message: string;
   traceId?: string;
   metadata?: Record<string, unknown>;
@@ -54,7 +36,8 @@ export interface Citation {
 
 export interface Hypothesis {
   cause: string;
-  confidence: number; // 0.0 to 1.0
+  /** 0–1, or a percentage from older responses. */
+  confidence: number;
   evidence: string;
 }
 
@@ -68,12 +51,13 @@ export interface SuggestedFix {
 export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
-  mode: Mode;
   content: string;
+  /** Display time, e.g. "10:42". */
   createdAt: string;
   confidence?: Confidence;
   grounded?: boolean;
-  timeline?: string[]; // Agent tool-call trace steps
+  /** Steps the agent ran (tool calls). */
+  timeline?: string[];
   citations?: Citation[];
   hypotheses?: Hypothesis[];
   suggestedFixes?: SuggestedFix[];
@@ -81,13 +65,12 @@ export interface ChatTurn {
 
 export interface ServiceRegistrationPayload {
   name: string;
-  integrationId?: string | null;
+  integrationId: string | null;
   tier: 1 | 2 | 3;
   owner: string;
   slackChannel: string;
   repoUrl: string;
   githubBranch: string;
   platform: DeploymentPlatform;
-  logUrl: string;
   platformConfig: Record<string, string>;
 }
