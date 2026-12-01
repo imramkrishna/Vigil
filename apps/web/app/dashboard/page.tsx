@@ -285,7 +285,7 @@ function DashboardContent() {
                 {tab === "history" && (
                   <ChatHistoryView
                     threads={threads}
-                    activeThreadId={chat.conversationId}
+                    activeConversationId={chat.conversationId}
                     onSelectThread={handleSelectThread}
                     onNewChat={handleNewChat}
                     onRenameThread={renameChatThread}

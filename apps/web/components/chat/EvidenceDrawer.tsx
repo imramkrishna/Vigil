@@ -1,495 +1,446 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { X, ExternalLink, BookOpen, RefreshCw, Radio } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { BookOpen, ExternalLink, Radio, RefreshCw, ScrollText, Search, X } from "lucide-react";
 import { CopyButton } from "@/components/ui/CopyButton";
-import { fetchServiceLogs, listServices } from "@/lib/api";
-import type { Citation, DeploySummary, LogLevel, ServiceLogEntry } from "@/types/vigil";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Select, TextInput } from "@/components/ui/form";
+import { Notice } from "@/components/ui/Notice";
+import { SegmentedControl, type SegmentOption } from "@/components/ui/SegmentedControl";
+import { fetchServiceLogs, listDeploys, listServices, type DeployRow } from "@/lib/api";
+import { formatRelativeTime } from "@/lib/format";
+import type { Citation, LogLevel, ServiceLogEntry } from "@/types/vigil";
 
-type Log = {
-  timestamp: string;
-  level: "ERROR" | "WARN" | "INFO" | "FATAL" | "DEBUG";
-  message: string;
-  traceId?: string;
-};
 type Tab = "all" | "sources" | "logs" | "deploys";
-type TimeWindow = "live" | "15m" | "1h" | "6h";
+type Range = "live" | "15m" | "1h" | "6h";
 
-interface EvidenceDrawerProps {
-  isOpen: boolean;
-  onClose: () => void;
-  citations: Citation[];
-  deployDiffs: DeploySummary[];
+const TABS: { id: Tab; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "sources", label: "Sources" },
+  { id: "logs", label: "Logs" },
+  { id: "deploys", label: "Deploys" },
+];
+
+const RANGE_OPTIONS: SegmentOption<Range>[] = [
+  { value: "live", label: "Live", icon: Radio, activeClassName: "bg-emerald-500/15 text-emerald-300" },
+  { value: "15m", label: "15m" },
+  { value: "1h", label: "1h" },
+  { value: "6h", label: "6h" },
+];
+
+const RANGE_MINUTES: Record<Exclude<Range, "live">, number> = { "15m": 15, "1h": 60, "6h": 360 };
+
+const LEVEL_STYLE: Record<LogLevel, { bar: string; text: string }> = {
+  fatal: { bar: "bg-rose-500", text: "text-rose-300" },
+  error: { bar: "bg-rose-400/80", text: "text-rose-300" },
+  warn: { bar: "bg-amber-400/80", text: "text-amber-300" },
+  info: { bar: "bg-white/20", text: "text-muted" },
+  debug: { bar: "bg-white/10", text: "text-subtle" },
+};
+
+const LIVE_POLL_MS = 6000;
+const ROW = "rounded-xl border border-line bg-white/[0.02] px-3.5 py-3";
+
+// ─── Data ────────────────────────────────────────────────────────────
+
+interface LogFilters {
+  service: string;
+  range: Range;
+  level: LogLevel | "";
+  keyword: string;
 }
 
-const LEVEL_STYLES: Record<string, { bar: string; text: string }> = {
-  FATAL: { bar: "bg-rose-500", text: "text-rose-300" },
-  ERROR: { bar: "bg-rose-400/80", text: "text-rose-300" },
-  WARN: { bar: "bg-amber-400/80", text: "text-amber-300" },
-  INFO: { bar: "bg-white/20", text: "text-[#94969e]" },
-  DEBUG: { bar: "bg-white/15", text: "text-[#7c7e87]" },
-};
+/** "Live" asks for the latest entries; the other ranges end now. */
+function toLogQuery({ service, range, level, keyword }: LogFilters) {
+  const query = { service, level: level || undefined, keyword: keyword.trim() || undefined };
+  if (range === "live") return { ...query, limit: 30 };
 
-function mapServiceLog(entry: ServiceLogEntry): Log {
+  const now = Date.now();
   return {
-    timestamp: new Date(entry.timestamp).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    }),
-    level: entry.level.toUpperCase() as Log["level"],
-    message: entry.message,
-    traceId: entry.traceId,
+    ...query,
+    startTime: new Date(now - RANGE_MINUTES[range] * 60_000).toISOString(),
+    endTime: new Date(now).toISOString(),
+    limit: 50,
   };
 }
 
-export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
-  isOpen,
-  onClose,
-  citations,
-  deployDiffs,
-}) => {
-  const [tab, setTab] = useState<Tab>("all");
-  const [open, setOpen] = useState<string | null>(null);
-
-  // Live & timestamp-range logs state
-  const [services, setServices] = useState<string[]>([]);
-  const [selectedService, setSelectedService] = useState<string>("");
-  const [windowMode, setWindowMode] = useState<TimeWindow>("live");
-  const [levelFilter, setLevelFilter] = useState<LogLevel | "">("");
-  const [keyword, setKeyword] = useState("");
-  const [fetchedLogs, setFetchedLogs] = useState<Log[]>([]);
-  const [loadingLogs, setLoadingLogs] = useState(false);
-  const [logsError, setLogsError] = useState<string | null>(null);
-  const logQueryGeneration = useRef(0);
+/** Logs for the filters. Refetches when they change and polls while "Live" is selected. */
+function useServiceLogs({ service, range, level, keyword }: LogFilters) {
+  const [logs, setLogs] = useState<ServiceLogEntry[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!service) return;
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const entries = await fetchServiceLogs(toLogQuery({ service, range, level, keyword }));
+        if (cancelled) return;
+        setLogs(entries);
+        setError(null);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Couldn't load logs.");
+      } finally {
+        if (!cancelled) setRefreshing(false);
+      }
+    };
+
+    // Wait for typing to pause before querying Cloud Logging.
+    const firstLoad = setTimeout(load, 300);
+    const poll = range === "live" ? setInterval(load, LIVE_POLL_MS) : undefined;
+    return () => {
+      cancelled = true;
+      clearTimeout(firstLoad);
+      clearInterval(poll);
+    };
+  }, [service, range, level, keyword, refreshCount]);
+
+  const refresh = () => {
+    setRefreshing(true);
+    setRefreshCount((n) => n + 1);
+  };
+
+  return { logs, error, refreshing, refresh };
+}
+
+/** Registered service names and recent deploys, loaded once when the drawer opens. */
+function useOpsData() {
+  const [services, setServices] = useState<string[]>([]);
+  const [deploys, setDeploys] = useState<DeployRow[]>([]);
+
+  useEffect(() => {
+    listServices()
+      .then((rows) => setServices(rows.map((row) => row.name)))
+      .catch(() => {});
+    listDeploys()
+      .then((rows) => setDeploys(rows.slice(0, 8)))
+      .catch(() => {});
+  }, []);
+
+  return { services, deploys };
+}
+
+// ─── Rows ────────────────────────────────────────────────────────────
+
+function SourceItem({ citation }: { citation: Citation }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <li className={ROW}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[13px] font-medium text-fg-strong">{citation.title}</span>
+        {citation.sourceUrl && (
+          <a
+            href={citation.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${citation.title}`}
+            className="btn btn-ghost btn-icon btn-sm -my-1 -mr-1.5 h-7 w-7"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="mt-1.5 block w-full cursor-pointer border-l-2 border-accent/50 pl-2.5 text-left text-[12.5px] leading-relaxed text-muted"
+      >
+        <span className={expanded ? undefined : "line-clamp-2"}>{citation.snippet}</span>
+      </button>
+    </li>
+  );
+}
+
+function toClockTimeWithSeconds(iso: string) {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function LogItem({ entry }: { entry: ServiceLogEntry }) {
+  const [expanded, setExpanded] = useState(false);
+  const style = LEVEL_STYLE[entry.level] ?? LEVEL_STYLE.info;
+  return (
+    <li className={`${ROW} relative overflow-hidden pl-4`}>
+      <span className={`absolute inset-y-0 left-0 w-[3px] ${style.bar}`} aria-hidden="true" />
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="block w-full cursor-pointer text-left"
+      >
+        <span className="flex items-center justify-between font-mono text-[11.5px]">
+          <span className="text-subtle">{toClockTimeWithSeconds(entry.timestamp)}</span>
+          <span className={`font-medium uppercase ${style.text}`}>{entry.level}</span>
+        </span>
+        <span
+          className={`mt-1 block text-[12.5px] leading-relaxed text-fg [overflow-wrap:anywhere] ${
+            expanded ? "" : "line-clamp-2"
+          }`}
+        >
+          {entry.message}
+        </span>
+      </button>
+      {expanded && entry.traceId && (
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-field py-1 pr-1 pl-2.5">
+          <span className="truncate font-mono text-[11px] text-subtle">{entry.traceId}</span>
+          <CopyButton text={entry.traceId} label="Copy trace ID" showLabel={false} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The first line of the commit message, or what was deployed where. */
+function deployTitle(deploy: DeployRow) {
+  const message = deploy.message ?? deploy.configDiff?.message;
+  return message?.split("\n")[0] || `Deploy to ${deploy.service}`;
+}
+
+function DeployItem({ deploy }: { deploy: DeployRow }) {
+  const stats = deploy.configDiff?.stats;
+  return (
+    <li className={ROW}>
+      <p className="text-[13px] leading-relaxed text-fg-strong [overflow-wrap:anywhere]">
+        {deployTitle(deploy)}
+      </p>
+      <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-subtle">
+        <span className="flex min-w-0 items-center gap-1">
+          <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-fg">
+            {deploy.sha.slice(0, 7)}
+          </code>
+          <CopyButton text={deploy.sha} label="Copy commit SHA" showLabel={false} />
+          <span className="truncate">
+            {deploy.author ?? "Unknown"} · {formatRelativeTime(deploy.deployedAt)}
+          </span>
+        </span>
+        {stats && (
+          <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+            <span className="text-emerald-400">+{stats.additions ?? 0}</span>{" "}
+            <span className="text-rose-400">−{stats.deletions ?? 0}</span>
+          </span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  return (
+    <section>
+      <h3 className="mb-2 flex items-center justify-between gap-2 px-0.5 text-[12px] font-medium text-subtle">
+        <span className="truncate">{title}</span>
+        <span className="tabular-nums">{count}</span>
+      </h3>
+      <ul className="space-y-2">{children}</ul>
+    </section>
+  );
+}
+
+// ─── Drawer ──────────────────────────────────────────────────────────
+
+interface EvidenceDrawerProps {
+  citations: Citation[];
+  onClose: () => void;
+}
+
+/** Side panel with the evidence behind the answers: cited sources, service logs and recent deploys. */
+export function EvidenceDrawer({ citations, onClose }: EvidenceDrawerProps) {
+  const [tab, setTab] = useState<Tab>("all");
+  const { services, deploys } = useOpsData();
+  const [pickedService, setPickedService] = useState("");
+  const [range, setRange] = useState<Range>("live");
+  const [level, setLevel] = useState<LogLevel | "">("");
+  const [keyword, setKeyword] = useState("");
+
+  const service = pickedService || services[0] || "";
+  const { logs, error, refreshing, refresh } = useServiceLogs({ service, range, level, keyword });
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-
-    listServices()
-      .then((rows) => {
-        const names = rows
-          .map((r) => String(r.name ?? "").trim())
-          .filter(Boolean);
-        setServices(names);
-        setSelectedService((prev) => prev || names[0] || "");
-      })
-      .catch(() => {});
-
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  }, [onClose]);
 
-  const fetchLogsOnce = useCallback(async () => {
-    if (!selectedService) return;
-    const now = Date.now();
-    const minutesMap: Record<Exclude<TimeWindow, "live">, number> = {
-      "15m": 15,
-      "1h": 60,
-      "6h": 360,
-    };
-    const entries =
-      windowMode === "live"
-        ? await fetchServiceLogs({
-            service: selectedService,
-            limit: 30,
-            level: levelFilter || undefined,
-            keyword: keyword.trim() || undefined,
-          })
-        : await fetchServiceLogs({
-            service: selectedService,
-            startTime: new Date(
-              now - minutesMap[windowMode] * 60_000
-            ).toISOString(),
-            endTime: new Date(now).toISOString(),
-            level: levelFilter || undefined,
-            keyword: keyword.trim() || undefined,
-            limit: 50,
-          });
-    return entries.map(mapServiceLog);
-  }, [selectedService, windowMode, levelFilter, keyword]);
-
-  const runLogsQuery = useCallback(async (manual = false) => {
-    if (!selectedService) return;
-    const generation = ++logQueryGeneration.current;
-    setLoadingLogs(manual);
-    setLogsError(null);
-    try {
-      const mapped = await fetchLogsOnce();
-      if (generation !== logQueryGeneration.current) return;
-      if (mapped) setFetchedLogs(mapped);
-    } catch (err) {
-      if (generation === logQueryGeneration.current) {
-        setLogsError(
-          err instanceof Error ? err.message : "Failed to fetch logs."
-        );
-      }
-    } finally {
-      if (generation === logQueryGeneration.current) {
-        setLoadingLogs(false);
-      }
-    }
-  }, [selectedService, fetchLogsOnce]);
-
-  const loadLogs = useCallback(() => runLogsQuery(true), [runLogsQuery]);
-
-  // Fetch on parameter change & poll every 6s in live mode when drawer is open
-  useEffect(() => {
-    if (!isOpen || !selectedService) return;
-
-    const run = () => {
-      void runLogsQuery();
-    };
-
-    run();
-    if (windowMode !== "live") {
-      return () => {
-        logQueryGeneration.current += 1;
-      };
-    }
-    const interval = setInterval(run, 6000);
-    return () => {
-      logQueryGeneration.current += 1;
-      clearInterval(interval);
-    };
-  }, [isOpen, selectedService, windowMode, runLogsQuery]);
-
-  if (!isOpen) return null;
-
-  const displayedLogs = fetchedLogs;
-  const total = citations.length + displayedLogs.length + deployDiffs.length;
-  const tabs: { id: Tab; label: string; n: number }[] = [
-    { id: "all", label: "All", n: total },
-    { id: "sources", label: "Sources", n: citations.length },
-    { id: "logs", label: "Logs", n: displayedLogs.length },
-    { id: "deploys", label: "Deploys", n: deployDiffs.length },
-  ];
-  const show = (t: Tab) => tab === "all" || tab === t;
-  const toggle = (id: string) => setOpen((o) => (o === id ? null : id));
-
-  const rowClass =
-    "group relative w-full cursor-pointer rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-3 text-left transition-colors hover:border-white/[0.12] hover:bg-white/[0.04]";
+  const counts: Record<Tab, number> = {
+    all: citations.length + logs.length + deploys.length,
+    sources: citations.length,
+    logs: logs.length,
+    deploys: deploys.length,
+  };
+  const shows = (section: Exclude<Tab, "all">) =>
+    (tab === "all" || tab === section) && counts[section] > 0;
 
   return (
     <>
       <div
-        className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px] lg:hidden"
+        className="dash-fade fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px] lg:hidden"
         onClick={onClose}
         aria-hidden="true"
       />
       <aside
-        aria-label="Evidence panel"
-        className="dash-slide fixed inset-y-0 right-0 z-40 flex h-full w-full max-w-[380px] flex-col border-l border-white/[0.06] bg-[#121316] lg:static lg:z-20 lg:w-[380px] lg:shrink-0"
+        aria-label="Evidence"
+        className="dash-slide fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] flex-col border-l border-line bg-sidebar lg:static lg:z-20 lg:w-[380px] lg:shrink-0"
       >
-        <div className="flex h-[54px] shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
-          <div className="flex items-center gap-2">
-            <h3 className="text-[13.5px] font-medium text-[#ececef]">Evidence</h3>
-            {total > 0 && (
-              <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[11px] tabular-nums text-[#a7a9b2]">
-                {total}
+        <header className="flex h-[54px] shrink-0 items-center justify-between border-b border-line pr-2 pl-4">
+          <h2 className="flex items-center gap-2 text-[13.5px] font-semibold text-fg-strong">
+            Evidence
+            {counts.all > 0 && (
+              <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[11px] font-medium text-muted tabular-nums">
+                {counts.all}
               </span>
             )}
-          </div>
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close evidence panel"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#8a8c95] transition-colors hover:bg-white/[0.06] hover:text-[#ececef]"
+            aria-label="Close evidence"
+            className="btn btn-ghost btn-icon btn-sm"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-4 w-4" />
           </button>
-        </div>
+        </header>
 
-        <div className="flex shrink-0 gap-1 border-b border-white/[0.05] px-3 py-2">
-          {tabs.map((t) => (
+        <nav aria-label="Evidence type" className="flex shrink-0 gap-1 border-b border-line px-3 py-2">
+          {TABS.map(({ id, label }) => (
             <button
-              key={t.id}
+              key={id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                tab === t.id
-                  ? "bg-white/[0.08] text-[#ececef]"
-                  : "text-[#8a8c95] hover:bg-white/[0.04] hover:text-[#d8dae0]"
+              onClick={() => setTab(id)}
+              aria-pressed={tab === id}
+              className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                tab === id
+                  ? "bg-white/[0.08] text-fg-strong"
+                  : "text-subtle hover:bg-white/[0.04] hover:text-fg"
               }`}
             >
-              <span>{t.label}</span>
-              <span className="text-[11px] tabular-nums text-[#6b6d76]">{t.n}</span>
+              {label}
+              <span className="text-[11px] text-subtle tabular-nums">{counts[id]}</span>
             </button>
           ))}
-        </div>
+        </nav>
 
-        {/* Live & Timestamp Log Controls (shown in Logs or All when services exist) */}
-        {(tab === "logs" || (tab === "all" && services.length > 0)) && (
-          <div className="shrink-0 space-y-2 border-b border-white/[0.05] px-4 py-2.5">
-            <div className="flex items-center gap-2">
-              <select
-                aria-label="Select service for logs"
-                value={selectedService}
-                onChange={(e) => setSelectedService(e.target.value)}
-                className="dash-input !py-1.5 !text-[12px] flex-1"
-              >
-                {services.length === 0 ? (
-                  <option value="">No services registered</option>
-                ) : (
-                  services.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))
-                )}
-              </select>
-
+        {tab === "logs" && (
+          <div className="shrink-0 space-y-2.5 border-b border-line p-3">
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <Select
+                  aria-label="Service"
+                  value={service}
+                  onChange={(e) => setPickedService(e.target.value)}
+                  disabled={services.length === 0}
+                  className="h-9"
+                >
+                  {services.length === 0 ? (
+                    <option value="">No services yet</option>
+                  ) : (
+                    services.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))
+                  )}
+                </Select>
+              </div>
               <button
                 type="button"
-                onClick={loadLogs}
-                disabled={loadingLogs || !selectedService}
+                onClick={refresh}
+                disabled={!service || refreshing}
                 aria-label="Refresh logs"
-                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.08] text-[#9b9da6] transition-colors hover:bg-white/[0.06] hover:text-[#f2f2f4] disabled:opacity-40"
+                title="Refresh logs"
+                className="btn btn-outline btn-icon shrink-0"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${loadingLogs ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
+                <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
               </button>
             </div>
 
-            {tab === "logs" && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(["live", "15m", "1h", "6h"] as TimeWindow[]).map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => setWindowMode(w)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                      windowMode === w
-                        ? w === "live"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-white/[0.1] text-[#f2f2f4]"
-                        : "bg-white/[0.03] text-[#8a8c95] hover:text-[#ececef]"
-                    }`}
-                  >
-                    {w === "live" && (
-                      <Radio className="h-2.5 w-2.5" aria-hidden="true" />
-                    )}
-                    <span>{w === "live" ? "Live" : `Last ${w}`}</span>
-                  </button>
-                ))}
-
-                <select
-                  aria-label="Filter log level"
-                  value={levelFilter}
-                  onChange={(e) =>
-                    setLevelFilter(
-                      e.target.value as LogLevel | ""
-                    )
-                  }
-                  className="ml-auto rounded-md border border-white/[0.08] bg-[#141519] px-2 py-1 text-[11px] text-[#c9cbd3] outline-none"
+            <div className="flex items-center gap-2">
+              <SegmentedControl
+                label="Time range"
+                size="sm"
+                options={RANGE_OPTIONS}
+                value={range}
+                onChange={setRange}
+                className="flex-1"
+              />
+              <div className="w-[116px] shrink-0">
+                <Select
+                  aria-label="Log level"
+                  value={level}
+                  onChange={(e) => setLevel(e.target.value as LogLevel | "")}
+                  className="h-9"
                 >
                   <option value="">All levels</option>
                   <option value="fatal">Fatal</option>
                   <option value="error">Error</option>
                   <option value="warn">Warn</option>
                   <option value="info">Info</option>
-                </select>
+                </Select>
               </div>
-            )}
+            </div>
 
-            {tab === "logs" && (
-              <input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder="Filter logs by keyword…"
-                aria-label="Filter logs by keyword"
-                className="dash-input !py-1.5 !text-[12px]"
-              />
-            )}
+            <TextInput
+              icon={Search}
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="Filter by keyword"
+              aria-label="Filter logs by keyword"
+              className="h-9"
+            />
 
-            {logsError && (
-              <p className="text-[11.5px] text-rose-300">{logsError}</p>
-            )}
+            {error && <Notice tone="error">{error}</Notice>}
           </div>
         )}
 
-        <div className="dash-scroll flex-1 space-y-5 overflow-y-auto px-4 py-4">
-          {total === 0 && (
-            <div className="flex flex-col items-center gap-3 pt-14 text-center px-4">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-[#7c7e87]">
-                <BookOpen className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-[13.5px] font-medium text-[#d8dae0]">
-                  No evidence yet
-                </p>
-                <p className="mt-1 text-[12.5px] leading-relaxed text-[#7c7e87]">
-                  Runbook excerpts, live logs, and deploy diffs will appear here as Vigil investigates.
-                </p>
-              </div>
-            </div>
+        <div className="dash-scroll flex-1 space-y-5 overflow-y-auto p-4">
+          {counts[tab] === 0 &&
+            (tab === "logs" ? (
+              <EmptyState
+                icon={ScrollText}
+                title={service ? "No logs found" : "No services yet"}
+                description={
+                  service
+                    ? "Nothing matches these filters in this time range."
+                    : "Add a service to read its logs here."
+                }
+              />
+            ) : (
+              <EmptyState
+                icon={BookOpen}
+                title="No evidence yet"
+                description="Runbook excerpts, live logs and recent deploys appear here as Vigil investigates."
+              />
+            ))}
+
+          {shows("sources") && (
+            <Section title="Sources" count={citations.length}>
+              {citations.map((citation) => (
+                <SourceItem key={citation.sourceId} citation={citation} />
+              ))}
+            </Section>
           )}
 
-          {show("sources") && citations.length > 0 && (
-            <section>
-              <div className="mb-2 flex items-center justify-between px-0.5">
-                <h4 className="text-[12px] font-medium text-[#8a8c95]">Sources</h4>
-                <span className="text-[11px] tabular-nums text-[#6b6d76]">
-                  {citations.length}
-                </span>
-              </div>
-              <div className="space-y-2">
-                {citations.map((c) => {
-                  const id = `s-${c.sourceId}`;
-                  const expanded = open === id;
-                  return (
-                    <div
-                      key={id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => toggle(id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          toggle(id);
-                        }
-                      }}
-                      className={rowClass}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[13px] font-medium text-[#ececef]">
-                          {c.title}
-                        </span>
-                        {c.sourceUrl && (
-                          <a
-                            href={c.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            aria-label="Open source"
-                            className="shrink-0 rounded p-1 text-[#7c7e87] transition-colors hover:bg-white/[0.08] hover:text-[#ececef]"
-                          >
-                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                          </a>
-                        )}
-                      </div>
-                      <p
-                        className={`mt-1.5 border-l-2 border-[#e56b4e]/50 pl-2.5 text-[12.5px] leading-relaxed text-[#9b9ca3] ${
-                          expanded ? "" : "line-clamp-2"
-                        }`}
-                      >
-                        {c.snippet}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+          {shows("logs") && (
+            <Section title={`Logs · ${service}`} count={logs.length}>
+              {logs.map((entry) => (
+                <LogItem key={entry.id} entry={entry} />
+              ))}
+            </Section>
           )}
 
-          {show("logs") && displayedLogs.length > 0 && (
-            <section>
-              <div className="mb-2 flex items-center justify-between px-0.5">
-                <h4 className="text-[12px] font-medium text-[#8a8c95]">Logs</h4>
-                <span className="text-[11px] tabular-nums text-[#6b6d76]">
-                  {displayedLogs.length}
-                </span>
-              </div>
-              <div className="space-y-2">
-                {displayedLogs.map((l, i) => {
-                  const id = `l-${i}`;
-                  const expanded = open === id;
-                  const style = LEVEL_STYLES[l.level] ?? LEVEL_STYLES.INFO;
-                  return (
-                    <div
-                      key={id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => toggle(id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          toggle(id);
-                        }
-                      }}
-                      className={`${rowClass} overflow-hidden pl-4`}
-                    >
-                      <span
-                        className={`absolute inset-y-0 left-0 w-[2.5px] ${style.bar}`}
-                        aria-hidden="true"
-                      />
-                      <div className="flex items-center justify-between text-[11.5px]">
-                        <span className="font-mono-only text-[#7c7e87]">
-                          {l.timestamp}
-                        </span>
-                        <span className={`font-mono-only font-medium ${style.text}`}>
-                          {l.level}
-                        </span>
-                      </div>
-                      <p
-                        className={`mt-1 text-[12.5px] leading-relaxed text-[#d8dae0] ${
-                          expanded ? "" : "line-clamp-2"
-                        }`}
-                      >
-                        {l.message}
-                      </p>
-                      {expanded && l.traceId && (
-                        <div className="mt-2 flex items-center justify-between rounded-lg bg-[#0d0e11] px-2.5 py-1.5">
-                          <span className="font-mono-only truncate text-[11px] text-[#7c7e87]">
-                            {l.traceId}
-                          </span>
-                          <CopyButton text={l.traceId} label="Copy trace ID" showLabel={false} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {show("deploys") && deployDiffs.length > 0 && (
-            <section>
-              <div className="mb-2 flex items-center justify-between px-0.5">
-                <h4 className="text-[12px] font-medium text-[#8a8c95]">
-                  Recent deploys
-                </h4>
-                <span className="text-[11px] tabular-nums text-[#6b6d76]">
-                  {deployDiffs.length}
-                </span>
-              </div>
-              <div className="space-y-2">
-                {deployDiffs.map((d) => {
-                  const added = d.diffStat?.match(/\+(\d+)/)?.[1];
-                  const removed = d.diffStat?.match(/-(\d+)/)?.[1];
-                  return (
-                    <div key={d.commit} className={rowClass}>
-                      <p className="text-[13px] leading-relaxed text-[#ececef]">
-                        {d.message}
-                      </p>
-                      <div className="mt-2 flex items-center justify-between text-[12px] text-[#7c7e87]">
-                        <span className="flex items-center gap-1 min-w-0">
-                          <span className="font-mono-only rounded bg-white/[0.06] px-1.5 py-0.5 text-[11px] text-[#c9cbd3]">
-                            {d.commit}
-                          </span>
-                          <CopyButton text={d.commit} label="Copy commit SHA" showLabel={false} />
-                          <span className="truncate">· {d.author}</span>
-                        </span>
-                        <span className="font-mono-only shrink-0 tabular-nums text-[11.5px]">
-                          {added && <span className="text-emerald-400">+{added}</span>}
-                          {removed && (
-                            <span className="ml-1.5 text-rose-400">−{removed}</span>
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+          {shows("deploys") && (
+            <Section title="Recent deploys" count={deploys.length}>
+              {deploys.map((deploy, i) => (
+                <DeployItem key={`${deploy.sha}-${i}`} deploy={deploy} />
+              ))}
+            </Section>
           )}
         </div>
       </aside>
     </>
   );
-};
+}

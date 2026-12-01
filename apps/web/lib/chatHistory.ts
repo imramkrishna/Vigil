@@ -10,6 +10,7 @@ import {
   type ConversationMessageRow,
   type ConversationRow,
 } from "./api";
+import { formatClockTime } from "./format";
 import type { ChatTurn } from "../types/vigil";
 
 /** A saved conversation, shared by the sidebar and the history view. */
@@ -67,17 +68,13 @@ export function toPreviewText(markdown: string, maxLength = 140): string {
     .slice(0, maxLength);
 }
 
-function toDisplayTime(iso: string) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
 function toTurn(msg: ConversationMessageRow): ChatTurn {
   const meta = msg.metadata ?? {};
   return {
     id: msg.id,
     role: msg.role,
     content: msg.content,
-    createdAt: toDisplayTime(msg.createdAt),
+    createdAt: formatClockTime(msg.createdAt),
     confidence: msg.confidence ?? undefined,
     grounded: msg.grounded ?? undefined,
     timeline: meta.timeline,

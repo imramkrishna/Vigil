@@ -27,15 +27,6 @@ export interface ServiceLogEntry {
   metadata?: Record<string, unknown>;
 }
 
-/** A recent deploy, as shown in the evidence drawer. */
-export interface DeploySummary {
-  commit: string;
-  author: string;
-  message: string;
-  /** e.g. "+12 -3", when the diff stats are known. */
-  diffStat?: string;
-}
-
 export interface Citation {
   sourceId: string;
   title: string;

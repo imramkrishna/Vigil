@@ -10,6 +10,11 @@ export function formatRelativeTime(time: number | string): string {
   return new Date(timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** e.g. "14:05". */
+export function formatClockTime(time: Date | string): string {
+  return new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 /** e.g. "Nov 28, 14:05". */
 export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {

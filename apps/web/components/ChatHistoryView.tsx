@@ -1,21 +1,148 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import { useState, type SubmitEvent } from "react";
 import {
   Check,
-  Flame,
   History,
+  MessageSquare,
   Pencil,
   Search,
+  SearchX,
   SquarePen,
   Trash2,
   X,
 } from "lucide-react";
-import type { ChatThread } from "@/lib/chatHistory";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { TextInput } from "@/components/ui/form";
+import { toPreviewText, type ChatThread } from "@/lib/chatHistory";
+import { formatRelativeTime } from "@/lib/format";
+
+const GROUPS = ["Today", "Yesterday", "Previous 7 days", "Older"] as const;
+type Group = (typeof GROUPS)[number];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function groupOf(timestamp: number): Group {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (timestamp >= startOfToday) return "Today";
+  if (timestamp >= startOfToday - DAY_MS) return "Yesterday";
+  if (timestamp >= startOfToday - 7 * DAY_MS) return "Previous 7 days";
+  return "Older";
+}
+
+/** Whether the title, preview or any loaded message contains the (lowercase) query. */
+function matches(thread: ChatThread, query: string) {
+  return (
+    thread.title.toLowerCase().includes(query) ||
+    Boolean(thread.lastMessagePreview?.toLowerCase().includes(query)) ||
+    thread.turns.some((turn) => turn.content.toLowerCase().includes(query))
+  );
+}
+
+interface ThreadRowProps {
+  thread: ChatThread;
+  active: boolean;
+  onSelect: () => void;
+  onRename: (title: string) => void;
+  onDelete: () => void;
+}
+
+function ThreadRow({ thread, active, onSelect, onRename, onDelete }: ThreadRowProps) {
+  /** The title being edited, or null when not renaming. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const lastTurn = thread.turns.at(-1);
+  const preview = lastTurn ? toPreviewText(lastTurn.content) : thread.lastMessagePreview;
+  const messageCount = thread.messageCount || thread.turns.length;
+
+  const saveTitle = (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (draft?.trim()) onRename(draft);
+    setDraft(null);
+  };
+
+  return (
+    <li
+      className={`group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-white/[0.03] ${
+        active ? "bg-white/[0.035]" : ""
+      }`}
+    >
+      <span className="icon-tile h-8 w-8">
+        <MessageSquare className="h-4 w-4" />
+      </span>
+
+      {draft !== null ? (
+        <form onSubmit={saveTitle} className="flex min-w-0 flex-1 items-center gap-1">
+          <TextInput
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setDraft(null);
+            }}
+            aria-label="Evaluation title"
+            className="h-9 min-w-0 flex-1"
+          />
+          <button type="submit" aria-label="Save title" className="btn btn-ghost btn-icon btn-sm text-emerald-300">
+            <Check className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDraft(null)}
+            aria-label="Cancel rename"
+            className="btn btn-ghost btn-icon btn-sm"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </form>
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={onSelect}
+            aria-current={active ? "page" : undefined}
+            className="min-w-0 flex-1 cursor-pointer text-left"
+          >
+            <span className="block truncate text-[14px] font-medium text-fg-strong">{thread.title}</span>
+            {preview && <span className="mt-0.5 block truncate text-[12.5px] text-subtle">{preview}</span>}
+          </button>
+
+          <span className="hidden shrink-0 text-right text-[12px] text-subtle sm:block">
+            <span className="block">{formatRelativeTime(thread.updatedAt)}</span>
+            <span className="block text-[11.5px]">
+              {messageCount} {messageCount === 1 ? "message" : "messages"}
+            </span>
+          </span>
+
+          <div className="flex shrink-0 items-center gap-0.5 sm:opacity-0 sm:transition-opacity sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+            <button
+              type="button"
+              onClick={() => setDraft(thread.title)}
+              aria-label={`Rename ${thread.title}`}
+              title="Rename"
+              className="btn btn-ghost btn-icon btn-sm"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onDelete}
+              aria-label={`Delete ${thread.title}`}
+              title="Delete"
+              className="btn btn-ghost btn-icon btn-sm hover:bg-rose-500/12 hover:text-rose-300"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </>
+      )}
+    </li>
+  );
+}
 
 interface ChatHistoryViewProps {
   threads: ChatThread[];
-  activeThreadId?: string;
+  activeConversationId: string | null;
   onSelectThread: (thread: ChatThread) => void;
   onNewChat: () => void;
   onRenameThread: (id: string, title: string) => void;
@@ -23,47 +150,10 @@ interface ChatHistoryViewProps {
   onClearAll: () => void;
 }
 
-type GroupLabel = "Today" | "Yesterday" | "Previous 7 days" | "Older";
-
-function getGroupLabel(timestamp: number): GroupLabel {
-  const now = new Date();
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate()
-  ).getTime();
-  const dayMs = 24 * 60 * 60 * 1000;
-
-  if (timestamp >= startOfToday) return "Today";
-  if (timestamp >= startOfToday - dayMs) return "Yesterday";
-  if (timestamp >= startOfToday - 7 * dayMs) return "Previous 7 days";
-  return "Older";
-}
-
-function formatRelativeTime(timestamp: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (diffSec < 60) return "Just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return new Date(timestamp).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function stripMarkdownPreview(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, "[code]")
-    .replace(/[#>*`]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
+/** Past evaluations grouped by day, with search, rename and delete. */
 export function ChatHistoryView({
   threads,
-  activeThreadId,
+  activeConversationId,
   onSelectThread,
   onNewChat,
   onRenameThread,
@@ -71,271 +161,98 @@ export function ChatHistoryView({
   onClearAll,
 }: ChatHistoryViewProps) {
   const [query, setQuery] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState("");
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (!q) return true;
-      if (t.title.toLowerCase().includes(q)) return true;
-      if (t.lastMessagePreview?.toLowerCase().includes(q)) return true;
-      return t.turns.some((turn) => turn.content.toLowerCase().includes(q));
-    });
-  }, [threads, query]);
+  if (threads.length === 0) {
+    return (
+      <div className="card">
+        <EmptyState
+          icon={History}
+          title="No evaluations yet"
+          description="Your failure evaluations and suggested fixes are saved here, so you can come back to them."
+          action={
+            <button type="button" onClick={onNewChat} className="btn btn-primary">
+              <SquarePen className="h-4 w-4" />
+              Start an evaluation
+            </button>
+          }
+        />
+      </div>
+    );
+  }
 
-  const grouped = useMemo(() => {
-    const order: GroupLabel[] = [
-      "Today",
-      "Yesterday",
-      "Previous 7 days",
-      "Older",
-    ];
-    const buckets: Record<GroupLabel, ChatThread[]> = {
-      Today: [],
-      Yesterday: [],
-      "Previous 7 days": [],
-      Older: [],
-    };
-    filtered.forEach((t) => {
-      buckets[getGroupLabel(t.updatedAt)].push(t);
-    });
-    return order
-      .map((label) => ({ label, items: buckets[label] }))
-      .filter((g) => g.items.length > 0);
-  }, [filtered]);
-
-  const startRename = (thread: ChatThread) => {
-    setEditingId(thread.id);
-    setDraftTitle(thread.title);
-  };
-
-  const commitRename = () => {
-    if (editingId && draftTitle.trim()) {
-      onRenameThread(editingId, draftTitle.trim());
-    }
-    setEditingId(null);
-    setDraftTitle("");
-  };
+  const q = query.trim().toLowerCase();
+  const visible = q ? threads.filter((thread) => matches(thread, q)) : threads;
+  const groups = GROUPS.map((label) => ({
+    label,
+    items: visible.filter((thread) => groupOf(thread.updatedAt) === label),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <div className="space-y-6">
-      {/* Search & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative min-w-[220px] flex-1 max-w-[380px]">
-          <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6e717c]"
-            aria-hidden="true"
-          />
-          <input
+        <div className="max-w-[380px] min-w-[220px] flex-1">
+          <TextInput
+            icon={Search}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search evaluations…"
+            placeholder="Search evaluations"
             aria-label="Search evaluations"
-            className="dash-input !pl-10"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {threads.length > 0 && (
-            confirmClear ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearAll();
-                    setConfirmClear(false);
-                  }}
-                  className="cursor-pointer rounded-lg border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-[12.5px] font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
-                >
-                  Confirm clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="dash-btn-ghost !py-1.5 !text-[12.5px]"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
+        <div className="flex items-center gap-2">
+          {confirmingClear ? (
+            <>
               <button
                 type="button"
-                onClick={() => setConfirmClear(true)}
-                className="dash-btn-ghost !py-1.5 !text-[12.5px]"
+                onClick={() => {
+                  onClearAll();
+                  setConfirmingClear(false);
+                }}
+                className="btn btn-danger btn-sm"
               >
-                Clear all
+                Delete all {threads.length}
               </button>
-            )
+              <button type="button" onClick={() => setConfirmingClear(false)} className="btn btn-ghost btn-sm">
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setConfirmingClear(true)} className="btn btn-ghost btn-sm">
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear all
+            </button>
           )}
-
-          <button
-            type="button"
-            onClick={onNewChat}
-            className="dash-btn-primary !py-1.5 !text-[12.5px]"
-          >
-            <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>New evaluation</span>
+          <button type="button" onClick={onNewChat} className="btn btn-primary btn-sm">
+            <SquarePen className="h-3.5 w-3.5" />
+            New evaluation
           </button>
         </div>
       </div>
 
-      {/* Empty States */}
-      {threads.length === 0 ? (
-        <div className="dash-card flex flex-col items-center px-6 py-16 text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.03] text-[#848791]">
-            <History className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <h2 className="text-[15.5px] font-medium text-[#f2f2f4]">
-            No evaluations yet
-          </h2>
-          <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-[#8a8c95]">
-            Your deployment failure evaluations and suggested fixes are saved here automatically so you can revisit them anytime.
-          </p>
-          <button
-            type="button"
-            onClick={onNewChat}
-            className="dash-btn-primary mt-5"
-          >
-            <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Start a new evaluation</span>
-          </button>
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="dash-card px-6 py-14 text-center">
-          <p className="text-[14px] font-medium text-[#e2e3e8]">
-            No matching evaluations
-          </p>
-          <p className="mt-1 text-[13px] text-[#8a8c95]">
-            Try a different search term.
-          </p>
+      {groups.length === 0 ? (
+        <div className="card">
+          <EmptyState icon={SearchX} title="No matching evaluations" description="Try a different search." />
         </div>
       ) : (
-        <div className="space-y-6">
-          {grouped.map((group) => (
-            <section key={group.label}>
-              <h2 className="mb-2.5 px-1 text-[12px] font-medium text-[#7f828d]">
-                {group.label}
-              </h2>
-
-              <div className="dash-card divide-y divide-white/[0.06] overflow-hidden">
-                {group.items.map((thread) => {
-                  const lastTurn = thread.turns[thread.turns.length - 1];
-                  const preview = lastTurn
-                    ? stripMarkdownPreview(lastTurn.content)
-                    : thread.lastMessagePreview || "";
-                  const msgCount = thread.messageCount || thread.turns.length;
-                  const isEditing = editingId === thread.id;
-                  const isActive = activeThreadId === thread.id;
-
-                  return (
-                    <div
-                      key={thread.id}
-                      className={`group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-white/[0.03] ${
-                        isActive ? "bg-white/[0.035]" : ""
-                      }`}
-                    >
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.04]">
-                        <Flame
-                          className="h-4 w-4 text-[#f7a08a]"
-                          aria-hidden="true"
-                        />
-                      </div>
-
-                      {isEditing ? (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            commitRename();
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-2"
-                        >
-                          <input
-                            autoFocus
-                            value={draftTitle}
-                            onChange={(e) => setDraftTitle(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape") setEditingId(null);
-                            }}
-                            aria-label="Rename conversation"
-                            className="dash-input !py-1.5 !text-[13.5px]"
-                          />
-                          <button
-                            type="submit"
-                            aria-label="Save title"
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-white/[0.08] text-emerald-400 hover:bg-white/[0.12]"
-                          >
-                            <Check className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            aria-label="Cancel rename"
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8a8c95] hover:bg-white/[0.06] hover:text-[#f2f2f4]"
-                          >
-                            <X className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onSelectThread(thread)}
-                          className="min-w-0 flex-1 cursor-pointer text-left"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-[14px] font-medium text-[#f2f2f4]">
-                              {thread.title}
-                            </span>
-                          </div>
-                          {preview && (
-                            <p className="mt-0.5 truncate text-[12.5px] text-[#848791]">
-                              {preview}
-                            </p>
-                          )}
-                        </button>
-                      )}
-
-                      {!isEditing && (
-                        <div className="flex shrink-0 items-center gap-3">
-                          <div className="hidden text-right sm:block">
-                            <div className="text-[12px] text-[#7f828d]">
-                              {formatRelativeTime(thread.updatedAt)}
-                            </div>
-                            <div className="font-mono-only text-[11px] text-[#666973]">
-                              {msgCount} {msgCount === 1 ? "msg" : "msgs"}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                            <button
-                              type="button"
-                              onClick={() => startRename(thread)}
-                              aria-label={`Rename ${thread.title}`}
-                              title="Rename"
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#848791] transition-colors hover:bg-white/[0.07] hover:text-[#f2f2f4]"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteThread(thread.id)}
-                              aria-label={`Delete ${thread.title}`}
-                              title="Delete"
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#848791] transition-colors hover:bg-rose-500/12 hover:text-rose-300"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </div>
+        groups.map((group) => (
+          <section key={group.label}>
+            <h2 className="mb-2.5 px-1 text-[12px] font-medium text-subtle">{group.label}</h2>
+            <ul className="card divide-y divide-line overflow-hidden">
+              {group.items.map((thread) => (
+                <ThreadRow
+                  key={thread.id}
+                  thread={thread}
+                  active={thread.id === activeConversationId}
+                  onSelect={() => onSelectThread(thread)}
+                  onRename={(title) => onRenameThread(thread.id, title)}
+                  onDelete={() => onDeleteThread(thread.id)}
+                />
+              ))}
+            </ul>
+          </section>
+        ))
       )}
     </div>
   );
