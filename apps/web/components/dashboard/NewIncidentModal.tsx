@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import { LoaderCircle, Siren, Sparkles } from "lucide-react";
-import { createIncident, type EvaluationResult } from "@/lib/api";
-import { Field, TextArea } from "@/components/ui/form";
+import { createIncident, listServices, type EvaluationResult, type ServiceRow } from "@/lib/api";
+import { Field, Select, TextArea } from "@/components/ui/form";
 import { Modal } from "@/components/ui/Modal";
 import { Notice } from "@/components/ui/Notice";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -19,8 +19,16 @@ interface NewIncidentModalProps {
 export function NewIncidentModal({ onClose, onCreated }: NewIncidentModalProps) {
   const [summary, setSummary] = useState("");
   const [severity, setSeverity] = useState<Severity>("SEV-2");
+  const [services, setServices] = useState<ServiceRow[]>([]);
+  const [serviceId, setServiceId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    listServices()
+      .then(setServices)
+      .catch(() => {});
+  }, []);
 
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -30,7 +38,12 @@ export function NewIncidentModal({ onClose, onCreated }: NewIncidentModalProps) 
     setError(null);
     try {
       onCreated(
-        await createIncident({ title: text.slice(0, 100), severity, symptomSummary: text })
+        await createIncident({
+          title: text.slice(0, 100),
+          severity,
+          symptomSummary: text,
+          serviceId: serviceId || undefined,
+        })
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "The evaluation failed. Try again.");
@@ -93,6 +106,29 @@ export function NewIncidentModal({ onClose, onCreated }: NewIncidentModalProps) 
             {SEVERITY_INFO[severity].summary} For example: {SEVERITY_INFO[severity].examples}
           </p>
         </fieldset>
+
+        {services.length > 0 && (
+          <Field
+            label="Service"
+            htmlFor="incident-service"
+            optional
+            hint="Vigil reads this service's logs and deploys first."
+          >
+            <Select
+              id="incident-service"
+              value={serviceId}
+              onChange={(e) => setServiceId(e.target.value)}
+              aria-describedby="incident-service-hint"
+            >
+              <option value="">Not sure, let Vigil find it</option>
+              {services.map((service) => (
+                <option key={service.id} value={service.id}>
+                  {service.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         {error && <Notice tone="error">{error}</Notice>}
       </div>

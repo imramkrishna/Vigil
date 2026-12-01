@@ -34,13 +34,20 @@ export interface DocumentRow {
   indexedAt?: string | null;
 }
 
+export type IncidentStatus = "investigating" | "monitoring" | "resolved";
+
 export interface IncidentRow {
   id: string;
   title: string;
   severity: Severity;
-  status: "investigating" | "monitoring" | "resolved";
+  status: IncidentStatus;
   openedAt: string;
   resolvedAt?: string | null;
+  serviceId: string | null;
+  /** The linked service's name; null when none is linked. */
+  serviceName: string | null;
+  /** The chat the incident was opened from, if any. */
+  conversationId: string | null;
 }
 
 /** A registered service: where its logs and code live, and who owns it. */
@@ -218,6 +225,11 @@ export function registerService(payload: ServiceRegistrationPayload) {
   return post("/api/ops/services", payload);
 }
 
+/** Deletes a service. Its incidents are kept, without the link. Admins and leads only. */
+export function deleteService(id: string) {
+  return apiFetch(`/api/ops/services/${id}`, { method: "DELETE" });
+}
+
 export function testServiceLogs(payload: {
   platform: DeploymentPlatform;
   integrationId: string | null;
@@ -287,14 +299,27 @@ export async function listIncidents(): Promise<IncidentRow[]> {
   return res.incidents ?? [];
 }
 
-/** Runs a failure evaluation. Pass `conversationId` to continue a chat. */
+/**
+ * Runs a failure evaluation. A chat's first evaluation opens an incident; pass the
+ * chat's `conversationId` to add a follow-up to it. `serviceId` links the incident to a service.
+ */
 export function createIncident(params: {
   title: string;
   severity: Severity;
   symptomSummary: string;
   conversationId?: string;
+  serviceId?: string;
 }) {
   return post<EvaluationResult>("/api/incidents", params);
+}
+
+/** Marks an incident resolved, or reopens it, and returns it updated. */
+export async function updateIncidentStatus(id: string, status: IncidentStatus): Promise<IncidentRow> {
+  const res = await apiFetch<{ incident: IncidentRow }>(`/api/incidents/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+  return res.incident;
 }
 
 // ─── Chat history ────────────────────────────────────────────────────
@@ -310,9 +335,12 @@ export async function createChat(): Promise<ConversationRow> {
 }
 
 export function getChat(conversationId: string) {
-  return apiFetch<{ conversation: ConversationRow; messages: ConversationMessageRow[] }>(
-    `/api/chats/${conversationId}`
-  );
+  return apiFetch<{
+    conversation: ConversationRow;
+    messages: ConversationMessageRow[];
+    /** The incident the chat is about; null until its first evaluation. */
+    incident: IncidentRow | null;
+  }>(`/api/chats/${conversationId}`);
 }
 
 export function renameChat(conversationId: string, title: string) {

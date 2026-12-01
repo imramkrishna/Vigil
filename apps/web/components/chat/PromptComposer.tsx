@@ -1,11 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, FileText, LoaderCircle, Paperclip, X } from "lucide-react";
-import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { SEVERITY_INFO, SEVERITY_OPTIONS } from "@/components/ui/severity";
 import { uploadDocPdf } from "@/lib/api";
-import type { Severity } from "@/types/vigil";
 
 /** A PDF picked in the composer. It is added to Runbooks as soon as it is picked. */
 interface Attachment {
@@ -23,18 +20,15 @@ const STATUS_LABEL: Record<Attachment["status"], string> = {
 let nextAttachmentId = 0;
 
 interface PromptComposerProps {
-  severity: Severity;
-  onChangeSeverity: (severity: Severity) => void;
   onSubmit: (content: string) => void;
   isGenerating: boolean;
+  /** Extra inputs in the toolbar, e.g. severity and service pickers. */
+  controls?: ReactNode;
+  /** A line under the box, e.g. what the selected severity means. */
+  footnote?: ReactNode;
 }
 
-export function PromptComposer({
-  severity,
-  onChangeSeverity,
-  onSubmit,
-  isGenerating,
-}: PromptComposerProps) {
+export function PromptComposer({ onSubmit, isGenerating, controls, footnote }: PromptComposerProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -135,7 +129,7 @@ export function PromptComposer({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -153,13 +147,7 @@ export function PromptComposer({
               hidden
               onChange={uploadFiles}
             />
-            <SegmentedControl
-              label="Severity"
-              size="sm"
-              options={SEVERITY_OPTIONS}
-              value={severity}
-              onChange={onChangeSeverity}
-            />
+            {controls}
           </div>
 
           <button
@@ -179,12 +167,7 @@ export function PromptComposer({
         </div>
       </div>
 
-      <p aria-live="polite" className="mt-2.5 px-2 text-center text-[12px] text-subtle">
-        <span className="font-medium text-muted">
-          {severity} · {SEVERITY_INFO[severity].label}:
-        </span>{" "}
-        {SEVERITY_INFO[severity].summary}
-      </p>
+      {footnote && <div className="mt-2.5 px-2 text-center text-[12px] text-subtle">{footnote}</div>}
     </div>
   );
 }

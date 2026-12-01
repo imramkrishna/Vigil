@@ -44,6 +44,10 @@ export const VigilState = new StateSchema({
   query: z.string().default(""),
   incidentId: z.string().optional(),
   severity: z.enum(["SEV-1", "SEV-2", "SEV-3"]).optional(),
+  /** The registered service to investigate, when the user picked one. */
+  serviceName: z.string().optional(),
+  /** Every registered service name, so the agent can pick a real one when none was picked. */
+  knownServices: z.array(z.string()).default(() => []),
 
   // Tool-calling loop (agent <-> runTools)
   messages: MessagesValue,

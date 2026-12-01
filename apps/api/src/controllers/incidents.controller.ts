@@ -5,10 +5,16 @@ import {
   createIncident,
   generateAndUpdateChatTitle,
   getIncidentById,
+  getIncidentForConversation,
+  getOpsServiceById,
   getOrCreateConversation,
+  INCIDENT_STATUSES,
   listIncidents,
+  listOpsServices,
   SEVERITIES,
+  setIncidentService,
   updateIncidentStatus,
+  type IncidentStatus,
   type Severity,
 } from "@vigil/core";
 import { getVigilGraph } from "@vigil/graphs";
@@ -46,7 +52,68 @@ export async function getIncidentByIdController(req: Request, res: Response) {
   }
 }
 
-// POST /api/incidents — Create incident, link/persist conversation, and run Failure Evaluation graph
+// PATCH /api/incidents/:id — Change an incident's status, e.g. mark it resolved or reopen it
+export async function updateIncidentStatusController(req: Request, res: Response) {
+  try {
+    const { orgId } = req.auth!;
+    const incidentId = String(req.params.id ?? "");
+    const { status } = req.body as { status?: IncidentStatus };
+
+    if (!status || !INCIDENT_STATUSES.includes(status)) {
+      res.status(400).json({ error: `status must be one of: ${INCIDENT_STATUSES.join(", ")}.` });
+      return;
+    }
+
+    const incident = await updateIncidentStatus(orgId, incidentId, status);
+    if (!incident) {
+      res.status(404).json({ error: "Incident not found." });
+      return;
+    }
+
+    res.json({ incident });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to update incident";
+    res.status(500).json({ error: message });
+  }
+}
+
+/**
+ * The incident this evaluation belongs to. A chat's first message opens one;
+ * later messages reuse it, linking the service if one was picked since.
+ */
+async function findOrOpenIncident(params: {
+  orgId: string;
+  userId: string;
+  conversationId?: string;
+  threadId: string;
+  title: string;
+  severity: Severity;
+  serviceId: string | null;
+}) {
+  const existing = params.conversationId
+    ? await getIncidentForConversation(params.orgId, params.conversationId)
+    : null;
+
+  if (!existing) {
+    return createIncident({
+      orgId: params.orgId,
+      threadId: params.threadId,
+      title: params.title,
+      severity: params.severity,
+      serviceId: params.serviceId,
+      openedBy: params.userId,
+    });
+  }
+
+  if (params.serviceId && params.serviceId !== existing.serviceId) {
+    return (await setIncidentService(params.orgId, existing.id, params.serviceId)) ?? existing;
+  }
+  return existing;
+}
+
+// POST /api/incidents — Run a failure evaluation. The first message of a chat opens an
+// incident; later messages in the same chat are added to it.
 export async function createIncidentController(req: Request, res: Response) {
   try {
     const {
@@ -54,13 +121,15 @@ export async function createIncidentController(req: Request, res: Response) {
       severity = "SEV-2",
       query,
       symptomSummary,
-      conversationId: incomingConversationId,
+      conversationId,
+      serviceId,
     } = req.body as {
       title?: string;
       severity?: Severity;
       query?: string;
       symptomSummary?: string;
       conversationId?: string;
+      serviceId?: string | null;
     };
 
     if (!title || !title.trim()) {
@@ -77,20 +146,29 @@ export async function createIncidentController(req: Request, res: Response) {
 
     const { orgId, userId } = req.auth!;
     const cleanPrompt = (query ?? symptomSummary ?? title).trim();
-    const threadId = `inc-${crypto.randomUUID()}`;
 
-    const incident = await createIncident({
+    const pickedService = serviceId ? await getOpsServiceById(orgId, serviceId) : null;
+    if (serviceId && !pickedService) {
+      res.status(400).json({ error: "Service not found." });
+      return;
+    }
+
+    // Each evaluation runs on its own LangGraph thread; a new incident keeps the first one.
+    const threadId = `inc-${crypto.randomUUID()}`;
+    const incident = await findOrOpenIncident({
       orgId,
+      userId,
+      conversationId,
       threadId,
       title: title.trim(),
       severity,
-      openedBy: userId,
+      serviceId: pickedService?.id ?? null,
     });
 
     const conversation = await getOrCreateConversation({
       orgId,
       userId,
-      conversationId: incomingConversationId,
+      conversationId,
       threadId,
       mode: "incident",
       incidentId: incident.id,
@@ -104,21 +182,31 @@ export async function createIncidentController(req: Request, res: Response) {
       content: cleanPrompt,
     });
 
+    // Tell the agent which service to investigate, or which ones exist so it can pick a real name.
+    const service =
+      pickedService ?? (incident.serviceId ? await getOpsServiceById(orgId, incident.serviceId) : null);
+    const knownServices = service ? [] : (await listOpsServices(orgId)).map((s) => s.name);
+
     const graph = await getVigilGraph();
     const state = await graph.invoke(
       {
         orgId,
         threadId,
         incidentId: incident.id,
-        severity,
+        severity: incident.severity,
         query: cleanPrompt,
+        serviceName: service?.name,
+        knownServices,
       },
       {
         configurable: { thread_id: threadId },
       }
     );
 
-    await updateIncidentStatus(orgId, incident.id, "monitoring");
+    // The first evaluation moves a new incident to monitoring; follow-ups keep its status.
+    if (incident.status === "investigating") {
+      await updateIncidentStatus(orgId, incident.id, "monitoring");
+    }
     const updatedIncident = await getIncidentById(orgId, incident.id);
 
     const answer =

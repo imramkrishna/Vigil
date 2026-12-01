@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import {
   createOrgIntegration,
+  deleteOpsService,
   deleteOrgIntegration,
   fetchGitHubDeploysForOrg,
   getRecentDeploys,
@@ -66,6 +67,26 @@ export async function upsertServiceController(req: Request, res: Response) {
     res.status(201).json({ service });
   } catch (error) {
     sendError(res, error, "Failed to save service");
+  }
+}
+
+// DELETE /api/ops/services/:id — Delete a service (admin/lead only). Its incidents are kept.
+export async function deleteServiceController(req: Request, res: Response) {
+  try {
+    const { orgId } = req.auth!;
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      throw new InvalidInputError("Service ID is required.");
+    }
+
+    const deleted = await deleteOpsService(orgId, id);
+    if (!deleted) {
+      res.status(404).json({ error: "Service not found." });
+      return;
+    }
+    res.json({ deleted: true, id });
+  } catch (error) {
+    sendError(res, error, "Failed to delete service");
   }
 }
 

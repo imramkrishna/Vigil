@@ -1,5 +1,6 @@
 import { index, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { user } from "./auth";
+import { opsServices } from "./services";
 import { orgs } from "./tenancy";
 
 export const SEVERITIES = ["SEV-1", "SEV-2", "SEV-3"] as const;
@@ -22,6 +23,10 @@ export const incidents = pgTable(
     /** LangGraph checkpoint thread */
     threadId: text("thread_id").notNull().unique(),
     title: text("title").notNull(),
+    /** The service the incident is about, when known. */
+    serviceId: uuid("service_id").references(() => opsServices.id, {
+      onDelete: "set null",
+    }),
     severity: text("severity", { enum: SEVERITIES }).notNull(),
     status: text("status", { enum: INCIDENT_STATUSES })
       .notNull()

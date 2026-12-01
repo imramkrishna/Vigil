@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   createIntegrationController,
   deleteIntegrationController,
+  deleteServiceController,
   getLogsController,
   listDeploysController,
   listIntegrationsController,
@@ -20,6 +21,12 @@ opsRouter.post(
   requireAuth,
   requireRole("admin", "lead", "responder"),
   upsertServiceController
+);
+opsRouter.delete(
+  "/services/:id",
+  requireAuth,
+  requireRole("admin", "lead"),
+  deleteServiceController
 );
 opsRouter.post(
   "/services/test-logs",

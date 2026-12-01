@@ -4,53 +4,33 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
   CalendarClock,
-  CircleCheck,
   FileText,
+  MessageSquare,
   Plus,
-  Search,
   SearchX,
+  Server,
   Siren,
   type LucideIcon,
 } from "lucide-react";
 import { AgentTimelineTrace } from "@/components/chat/AgentTimelineTrace";
 import { IncidentHypothesisPanel } from "@/components/chat/IncidentHypothesisPanel";
 import { MarkdownProse } from "@/components/chat/MarkdownProse";
-import { Badge, SEVERITY_TONE, type BadgeTone } from "@/components/ui/Badge";
+import { IncidentStatusButton } from "@/components/IncidentStatusButton";
+import { Badge, SEVERITY_TONE } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { STATUS_INFO } from "@/components/ui/incidentStatus";
 import { Notice } from "@/components/ui/Notice";
 import { SegmentedControl, type SegmentOption } from "@/components/ui/SegmentedControl";
 import { SEVERITY_OPTIONS } from "@/components/ui/severity";
 import { SeverityGuide } from "@/components/ui/SeverityGuide";
 import { SkeletonList } from "@/components/ui/SkeletonList";
-import { listIncidents, type EvaluationResult, type IncidentRow } from "@/lib/api";
-import { formatDateTime, formatRelativeTime } from "@/lib/format";
+import { listIncidents, type EvaluationResult, type IncidentRow, type IncidentStatus } from "@/lib/api";
+import { formatDateTime, formatIncidentId, formatRelativeTime } from "@/lib/format";
 import type { Severity } from "@/types/vigil";
 
-type Status = IncidentRow["status"];
 type StatusFilter = "all" | "active" | "resolved";
 type SeverityFilter = "all" | Severity;
-
-const STATUS_INFO: Record<Status, { label: string; meaning: string; tone: BadgeTone; icon: LucideIcon }> = {
-  investigating: {
-    label: "Investigating",
-    meaning: "Vigil is evaluating the failure.",
-    tone: "warning",
-    icon: Search,
-  },
-  monitoring: {
-    label: "Monitoring",
-    meaning: "The evaluation is done. Watch the service until it recovers.",
-    tone: "accent",
-    icon: Activity,
-  },
-  resolved: {
-    label: "Resolved",
-    meaning: "The failure is fixed and the incident is closed.",
-    tone: "success",
-    icon: CircleCheck,
-  },
-};
 
 const STATUS_FILTERS: SegmentOption<StatusFilter>[] = [
   { value: "all", label: "All" },
@@ -101,7 +81,13 @@ function useIncidents(latest: EvaluationResult | null) {
     setError(null);
     setAttempt((n) => n + 1);
   };
-  return { incidents, error, retry };
+
+  /** Swaps in an incident the server just updated. */
+  const replace = (updated: IncidentRow) => {
+    setIncidents((rows) => rows?.map((row) => (row.id === updated.id ? updated : row)) ?? rows);
+  };
+
+  return { incidents, error, retry, replace };
 }
 
 // ─── Pieces ──────────────────────────────────────────────────────────
@@ -137,8 +123,17 @@ function FilterGroup({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-function IncidentItem({ incident }: { incident: IncidentRow }) {
+interface IncidentItemProps {
+  incident: IncidentRow;
+  onOpenConversation: (conversationId: string) => void;
+  onChange: (incident: IncidentRow) => void;
+  onError: (message: string) => void;
+}
+
+function IncidentItem({ incident, onOpenConversation, onChange, onError }: IncidentItemProps) {
   const status = STATUS_INFO[incident.status];
+  const { conversationId } = incident;
+
   return (
     <li className="flex items-start gap-3.5 px-5 py-4">
       <Badge tone={SEVERITY_TONE[incident.severity]} mono className="mt-0.5">
@@ -153,8 +148,18 @@ function IncidentItem({ incident }: { incident: IncidentRow }) {
             {status.label}
           </Badge>
         </div>
+
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-subtle">
-          <span className="font-mono">INC-{incident.id.slice(0, 6).toUpperCase()}</span>
+          <span className="font-mono">{formatIncidentId(incident.id)}</span>
+          {incident.serviceName && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                <Server className="h-3 w-3" />
+                {incident.serviceName}
+              </span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <time dateTime={incident.openedAt} title={formatDateTime(incident.openedAt)}>
             Opened {formatRelativeTime(incident.openedAt)}
@@ -168,6 +173,20 @@ function IncidentItem({ incident }: { incident: IncidentRow }) {
             </>
           )}
         </p>
+
+        <div className="mt-2.5 -ml-2.5 flex flex-wrap items-center gap-1">
+          {conversationId && (
+            <button
+              type="button"
+              onClick={() => onOpenConversation(conversationId)}
+              className="btn btn-ghost btn-sm"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Open chat
+            </button>
+          )}
+          <IncidentStatusButton incident={incident} onChange={onChange} onError={onError} />
+        </div>
       </div>
     </li>
   );
@@ -197,7 +216,7 @@ function StatusGuide() {
   return (
     <Card title="Statuses" description="Where an incident is in its lifecycle." icon={Activity}>
       <dl className="space-y-4">
-        {(Object.keys(STATUS_INFO) as Status[]).map((status) => {
+        {(Object.keys(STATUS_INFO) as IncidentStatus[]).map((status) => {
           const info = STATUS_INFO[status];
           return (
             <div key={status}>
@@ -221,13 +240,17 @@ interface IncidentsViewProps {
   /** The evaluation just run from "New incident"; its full results are shown on top. */
   latest: EvaluationResult | null;
   onNewIncident: () => void;
+  onOpenConversation: (conversationId: string) => void;
+  /** Called after an incident's status changes here, so other views can catch up. */
+  onIncidentChange: (incident: IncidentRow) => void;
 }
 
 /** Every incident with its severity and status, plus a guide to what those mean. */
-export function IncidentsView({ latest, onNewIncident }: IncidentsViewProps) {
-  const { incidents, error, retry } = useIncidents(latest);
+export function IncidentsView({ latest, onNewIncident, onOpenConversation, onIncidentChange }: IncidentsViewProps) {
+  const { incidents, error, retry, replace } = useIncidents(latest);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Show a just-created incident before the reload finishes.
   const all =
@@ -237,6 +260,12 @@ export function IncidentsView({ latest, onNewIncident }: IncidentsViewProps) {
   const visible = (all ?? []).filter((i) => matchesFilters(i, statusFilter, severityFilter));
   const active = (all ?? []).filter(isActive);
   const activeSev1 = active.filter((i) => i.severity === "SEV-1").length;
+
+  const handleStatusChange = (updated: IncidentRow) => {
+    setActionError(null);
+    replace(updated);
+    onIncidentChange(updated);
+  };
 
   const clearFilters = () => {
     setStatusFilter("all");
@@ -294,6 +323,11 @@ export function IncidentsView({ latest, onNewIncident }: IncidentsViewProps) {
               </button>
             </Notice>
           )}
+          {actionError && (
+            <Notice tone="error" onDismiss={() => setActionError(null)}>
+              {actionError}
+            </Notice>
+          )}
 
           {all === null ? (
             !error && (
@@ -324,7 +358,13 @@ export function IncidentsView({ latest, onNewIncident }: IncidentsViewProps) {
               ) : (
                 <ul className="divide-y divide-line">
                   {visible.map((incident) => (
-                    <IncidentItem key={incident.id} incident={incident} />
+                    <IncidentItem
+                      key={incident.id}
+                      incident={incident}
+                      onOpenConversation={onOpenConversation}
+                      onChange={handleStatusChange}
+                      onError={setActionError}
+                    />
                   ))}
                 </ul>
               )}

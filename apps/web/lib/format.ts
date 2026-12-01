@@ -10,6 +10,11 @@ export function formatRelativeTime(time: number | string): string {
   return new Date(timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** A short, readable incident ID, e.g. "INC-3F2A1C". */
+export function formatIncidentId(id: string): string {
+  return `INC-${id.slice(0, 6).toUpperCase()}`;
+}
+
 /** e.g. "14:05". */
 export function formatClockTime(time: Date | string): string {
   return new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

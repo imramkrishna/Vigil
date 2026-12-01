@@ -5,6 +5,7 @@ import {
   createConversation,
   deleteConversation,
   getConversationWithMessages,
+  getIncidentById,
   listConversations,
   updateConversationTitle,
   type ChatMode,
@@ -65,7 +66,10 @@ export async function getChatController(req: Request, res: Response) {
       return;
     }
 
-    res.json(data);
+    // The incident this chat is about, so the chat can show its severity, status and service.
+    const { incidentId } = data.conversation;
+    const incident = incidentId ? await getIncidentById(orgId, incidentId) : null;
+    res.json({ ...data, incident });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to load conversation";

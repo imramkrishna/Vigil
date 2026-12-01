@@ -12,11 +12,24 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
+import { IncidentStatusButton } from "@/components/IncidentStatusButton";
+import { Badge, SEVERITY_TONE } from "@/components/ui/Badge";
 import { CopyButton } from "@/components/ui/CopyButton";
+import { Select } from "@/components/ui/form";
+import { STATUS_INFO } from "@/components/ui/incidentStatus";
 import { Notice } from "@/components/ui/Notice";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { SEVERITY_INFO, SEVERITY_OPTIONS } from "@/components/ui/severity";
 import { VigilLoader } from "@/components/VigilLoader";
-import { createChat, createIncident, type EvaluationResult } from "@/lib/api";
-import { formatClockTime } from "@/lib/format";
+import {
+  createChat,
+  createIncident,
+  listServices,
+  type EvaluationResult,
+  type IncidentRow,
+  type ServiceRow,
+} from "@/lib/api";
+import { formatClockTime, formatIncidentId } from "@/lib/format";
 import type { ChatTurn, Citation, Severity } from "@/types/vigil";
 import { AgentTimelineTrace } from "./AgentTimelineTrace";
 import { CitationCards } from "./CitationCards";
@@ -214,13 +227,86 @@ interface ConversationSync {
   threadId: string;
   turns: ChatTurn[];
   title?: string;
+  incident: IncidentRow | null;
+}
+
+function SeverityNote({ severity }: { severity: Severity }) {
+  const info = SEVERITY_INFO[severity];
+  return (
+    <p aria-live="polite">
+      <span className="font-medium text-muted">
+        {severity} · {info.label}:
+      </span>{" "}
+      {info.summary}
+    </p>
+  );
+}
+
+interface ServicePickerProps {
+  services: ServiceRow[];
+  /** The picked service's id, or "" to let Vigil work it out. */
+  value: string;
+  onChange: (serviceId: string) => void;
+}
+
+function ServicePicker({ services, value, onChange }: ServicePickerProps) {
+  return (
+    <div className="w-[190px]">
+      <Select
+        aria-label="Service"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 sm:text-[13px]"
+      >
+        <option value="">Auto-detect service</option>
+        {services.map((service) => (
+          <option key={service.id} value={service.id}>
+            {service.name}
+          </option>
+        ))}
+      </Select>
+    </div>
+  );
+}
+
+interface IncidentBarProps {
+  incident: IncidentRow;
+  onChange: (incident: IncidentRow) => void;
+  onError: (message: string) => void;
+}
+
+/** The incident this chat is about, with its severity, service and status. */
+function IncidentBar({ incident, onChange, onError }: IncidentBarProps) {
+  const status = STATUS_INFO[incident.status];
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-y border-line bg-sidebar/60 px-4 py-2 sm:px-6">
+      <Badge tone={SEVERITY_TONE[incident.severity]} mono>
+        {incident.severity}
+      </Badge>
+      <span className="font-mono text-[12px] text-muted">{formatIncidentId(incident.id)}</span>
+      {incident.serviceName && (
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] text-muted">
+          <Server className="h-3.5 w-3.5" />
+          {incident.serviceName}
+        </span>
+      )}
+      <Badge tone={status.tone} icon={status.icon}>
+        {status.label}
+      </Badge>
+      <div className="ml-auto">
+        <IncidentStatusButton incident={incident} onChange={onChange} onError={onError} />
+      </div>
+    </div>
+  );
 }
 
 interface VigilCopilotChatProps {
   initialConversationId: string | null;
-  initialThreadId: string;
   initialTurns: ChatTurn[];
   loadingThread: boolean;
+  /** The incident this chat is about; null until its first evaluation opens one. */
+  incident: IncidentRow | null;
+  onIncidentChange: (incident: IncidentRow) => void;
   /** Buttons that open the sidebar, shown before the title. */
   sidebarToggle: ReactNode;
   historyCount: number;
@@ -234,9 +320,10 @@ interface VigilCopilotChatProps {
 /** The evaluation chat. Remount it (change its `key`) to switch conversations. */
 export function VigilCopilotChat({
   initialConversationId,
-  initialThreadId,
   initialTurns,
   loadingThread,
+  incident,
+  onIncidentChange,
   sidebarToggle,
   historyCount,
   onOpenHistory,
@@ -245,9 +332,10 @@ export function VigilCopilotChat({
   onConversationSync,
 }: VigilCopilotChatProps) {
   const [conversationId, setConversationId] = useState(initialConversationId);
-  const [threadId, setThreadId] = useState(initialThreadId);
   const [turns, setTurns] = useState(initialTurns);
   const [severity, setSeverity] = useState<Severity>("SEV-1");
+  const [serviceId, setServiceId] = useState("");
+  const [services, setServices] = useState<ServiceRow[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
@@ -257,16 +345,23 @@ export function VigilCopilotChat({
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns.length, isGenerating]);
 
+  // The services the first message can be about.
+  useEffect(() => {
+    listServices()
+      .then(setServices)
+      .catch(() => {});
+  }, []);
+
   /** Creates the conversation first, so it shows in the sidebar while the evaluation runs. */
   const startConversation = async (pending: ChatTurn[]) => {
     const created = await createChat();
     setConversationId(created.id);
-    setThreadId(created.threadId);
     onConversationSync({
       conversationId: created.id,
       threadId: created.threadId,
       turns: pending,
       title: created.title,
+      incident: null,
     });
     return created.id;
   };
@@ -283,16 +378,18 @@ export function VigilCopilotChat({
         severity: chosenSeverity,
         symptomSummary: content,
         conversationId: id,
+        // Only a chat's first message picks the service; follow-ups join the same incident.
+        serviceId: incident ? undefined : serviceId || undefined,
       });
       const answered = [...asked, assistantTurn(result)];
       setTurns(answered);
       setConversationId(result.conversationId);
-      setThreadId(result.threadId);
       onConversationSync({
         conversationId: result.conversationId,
         threadId: result.threadId,
         turns: answered,
         title: result.title,
+        incident: result.incident,
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -304,12 +401,37 @@ export function VigilCopilotChat({
   const citations = uniqueCitations(turns);
   const isEmpty = turns.length === 0;
 
+  // Severity and service are chosen with the first message; after that they belong to the incident.
   const composer = (
     <PromptComposer
-      severity={severity}
-      onChangeSeverity={setSeverity}
       onSubmit={(content) => void evaluate(content, severity)}
       isGenerating={isGenerating}
+      controls={
+        !incident && (
+          <>
+            <SegmentedControl
+              label="Severity"
+              size="sm"
+              options={SEVERITY_OPTIONS}
+              value={severity}
+              onChange={setSeverity}
+            />
+            {services.length > 0 && (
+              <ServicePicker services={services} value={serviceId} onChange={setServiceId} />
+            )}
+          </>
+        )
+      }
+      footnote={
+        incident ? (
+          <p>
+            Follow-up questions are added to{" "}
+            <span className="font-mono text-muted">{formatIncidentId(incident.id)}</span>.
+          </p>
+        ) : (
+          <SeverityNote severity={severity} />
+        )
+      }
     />
   );
 
@@ -320,12 +442,6 @@ export function VigilCopilotChat({
           <div className="flex min-w-0 items-center gap-2">
             {sidebarToggle}
             <span className="text-[14.5px] font-semibold tracking-[-0.01em] text-fg-strong">Vigil</span>
-            {!isEmpty && threadId && (
-              <span className="hidden min-w-0 items-center sm:flex">
-                <span className="max-w-[140px] truncate font-mono text-[11.5px] text-subtle">{threadId}</span>
-                <CopyButton text={threadId} label="Copy thread ID" showLabel={false} />
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-1">
@@ -341,6 +457,10 @@ export function VigilCopilotChat({
             {!isEmpty && <HeaderButton icon={SquarePen} label="New evaluation" onClick={onNewChat} />}
           </div>
         </header>
+
+        {incident && !loadingThread && (
+          <IncidentBar incident={incident} onChange={onIncidentChange} onError={setError} />
+        )}
 
         {loadingThread ? (
           <main className="flex flex-1 items-center justify-center">

@@ -9,6 +9,7 @@ import {
   renameChat,
   type ConversationMessageRow,
   type ConversationRow,
+  type IncidentRow,
 } from "./api";
 import { formatClockTime } from "./format";
 import type { ChatTurn } from "../types/vigil";
@@ -25,6 +26,8 @@ export interface ChatThread {
   lastMessagePreview?: string | null;
   /** False until the full message list has been fetched. */
   messagesLoaded: boolean;
+  /** The incident the conversation is about, once known. */
+  incident: IncidentRow | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -93,6 +96,7 @@ function toThread(row: ConversationRow, existing?: ChatThread): ChatThread {
     messageCount: row.messageCount ?? existing?.turns.length ?? 0,
     lastMessagePreview: row.lastMessagePreview ?? existing?.lastMessagePreview,
     messagesLoaded: existing?.messagesLoaded ?? false,
+    incident: existing?.incident ?? null,
     createdAt: new Date(row.createdAt).getTime(),
     updatedAt: new Date(row.updatedAt).getTime(),
   };
@@ -111,13 +115,14 @@ export async function loadChatThreads(): Promise<void> {
 }
 
 export async function loadChatThreadMessages(conversationId: string): Promise<ChatThread> {
-  const { conversation, messages } = await getChat(conversationId);
+  const { conversation, messages, incident } = await getChat(conversationId);
   const turns = messages.map(toTurn);
   const loaded: ChatThread = {
     ...toThread(conversation),
     turns,
     messageCount: Math.max(conversation.messageCount, turns.length),
     messagesLoaded: true,
+    incident,
   };
   setThreads([loaded, ...threads.filter((t) => t.id !== loaded.id)]);
   return loaded;
@@ -129,6 +134,7 @@ export function upsertChatThread(params: {
   threadId: string;
   turns: ChatTurn[];
   title?: string;
+  incident: IncidentRow | null;
 }) {
   const now = Date.now();
   const existing = threads.find((t) => t.id === params.id);
@@ -142,10 +148,16 @@ export function upsertChatThread(params: {
     messageCount: Math.max(params.turns.length, existing?.messageCount ?? 0),
     lastMessagePreview: lastTurn ? toPreviewText(lastTurn.content) : existing?.lastMessagePreview,
     messagesLoaded: true,
+    incident: params.incident ?? existing?.incident ?? null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
   setThreads([next, ...threads.filter((t) => t.id !== params.id)]);
+}
+
+/** Updates a conversation's incident (e.g. after resolving it) without moving it in the list. */
+export function setChatThreadIncident(conversationId: string, incident: IncidentRow) {
+  setThreads(threads.map((t) => (t.id === conversationId ? { ...t, incident } : t)));
 }
 
 /** Applies a change optimistically and rolls it back if the request fails. */

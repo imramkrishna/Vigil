@@ -10,6 +10,7 @@ import {
   Search,
   SearchX,
   Server,
+  Trash2,
   TriangleAlert,
   Users,
 } from "lucide-react";
@@ -20,7 +21,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { TextInput } from "@/components/ui/form";
 import { Notice } from "@/components/ui/Notice";
 import { SkeletonList } from "@/components/ui/SkeletonList";
-import { listServices, type ServiceRow } from "@/lib/api";
+import { deleteService, listServices, type ServiceRow } from "@/lib/api";
 import { parseRepoSlug } from "@/lib/github";
 import type { PlatformConfig } from "@/types/vigil";
 
@@ -62,7 +63,15 @@ function Separator() {
   );
 }
 
-function ServiceItem({ service, onEdit }: { service: ServiceRow; onEdit: () => void }) {
+interface ServiceItemProps {
+  service: ServiceRow;
+  onEdit: () => void;
+  /** Called once the user has confirmed. */
+  onDelete: () => void;
+}
+
+function ServiceItem({ service, onEdit, onDelete }: ServiceItemProps) {
+  const [confirming, setConfirming] = useState(false);
   const runtime = runtimeOf(service.platformConfig);
   const Icon = runtime?.icon ?? Server;
   const repoUrl = service.repoUrl ?? "";
@@ -136,15 +145,38 @@ function ServiceItem({ service, onEdit }: { service: ServiceRow; onEdit: () => v
         </p>
       </div>
 
-      <button
-        type="button"
-        onClick={onEdit}
-        aria-label={`Edit ${service.name}`}
-        className="btn btn-ghost btn-sm shrink-0"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Edit</span>
-      </button>
+      {confirming ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <span className="text-[12.5px] text-muted">Delete this service? Its incidents are kept.</span>
+          <button type="button" onClick={onDelete} className="btn btn-danger btn-sm">
+            Delete
+          </button>
+          <button type="button" onClick={() => setConfirming(false)} className="btn btn-ghost btn-sm">
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label={`Edit ${service.name}`}
+            className="btn btn-ghost btn-sm"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Edit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirming(true)}
+            aria-label={`Delete ${service.name}`}
+            title="Delete"
+            className="btn btn-ghost btn-icon btn-sm hover:text-rose-300"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </li>
   );
 }
@@ -157,6 +189,7 @@ export function ServicesView() {
   const [query, setQuery] = useState("");
   /** The service being edited, "new" while adding one, or null. */
   const [editing, setEditing] = useState<ServiceRow | "new" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -175,6 +208,19 @@ export function ServicesView() {
   }, [version]);
 
   const reload = () => setVersion((v) => v + 1);
+
+  /** Removes the row right away, and puts it back if the server refuses. */
+  const handleDelete = async (service: ServiceRow) => {
+    setActionError(null);
+    const previous = services;
+    setServices((rows) => rows?.filter((row) => row.id !== service.id) ?? rows);
+    try {
+      await deleteService(service.id);
+    } catch (err) {
+      setServices(previous);
+      setActionError(err instanceof Error ? err.message : `Couldn't delete ${service.name}.`);
+    }
+  };
 
   const q = query.trim().toLowerCase();
   const visible = (services ?? []).filter((service) => !q || matches(service, q));
@@ -209,6 +255,11 @@ export function ServicesView() {
           </button>
         </Notice>
       )}
+      {actionError && (
+        <Notice tone="error" onDismiss={() => setActionError(null)}>
+          {actionError}
+        </Notice>
+      )}
 
       {services === null ? (
         !error && (
@@ -230,7 +281,12 @@ export function ServicesView() {
           ) : (
             <ul className="divide-y divide-line">
               {visible.map((service) => (
-                <ServiceItem key={service.id} service={service} onEdit={() => setEditing(service)} />
+                <ServiceItem
+                  key={service.id}
+                  service={service}
+                  onEdit={() => setEditing(service)}
+                  onDelete={() => void handleDelete(service)}
+                />
               ))}
             </ul>
           )}

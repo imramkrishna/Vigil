@@ -14,7 +14,7 @@ import { ServicesView } from "@/components/ops/ServicesView";
 import { SettingsView } from "@/components/SettingsView";
 import { Notice } from "@/components/ui/Notice";
 import { VigilLoader } from "@/components/VigilLoader";
-import { getMe, signOut, type AuthUser, type EvaluationResult } from "@/lib/api";
+import { getMe, signOut, type AuthUser, type EvaluationResult, type IncidentRow } from "@/lib/api";
 import {
   clearChatThreads,
   deleteChatThread,
@@ -22,6 +22,7 @@ import {
   loadChatThreads,
   renameChatThread,
   resetChatHistoryCache,
+  setChatThreadIncident,
   upsertChatThread,
   useChatHistory,
   type ChatThread,
@@ -32,9 +33,26 @@ import type { ChatTurn } from "@/types/vigil";
 interface ActiveChat {
   key: number;
   conversationId: string | null;
-  threadId: string;
   turns: ChatTurn[];
+  /** The incident the conversation is about; null until its first evaluation. */
+  incident: IncidentRow | null;
   loading: boolean;
+}
+
+const EMPTY_CHAT: Omit<ActiveChat, "key"> = {
+  conversationId: null,
+  turns: [],
+  incident: null,
+  loading: false,
+};
+
+function chatFromThread(thread: ChatThread): Omit<ActiveChat, "key"> {
+  return {
+    conversationId: thread.id,
+    turns: thread.turns,
+    incident: thread.incident,
+    loading: false,
+  };
 }
 
 function DashboardContent() {
@@ -52,13 +70,7 @@ function DashboardContent() {
 
   const [user, setUser] = useState<AuthUser | null>(null);
   const threads = useChatHistory();
-  const [chat, setChat] = useState<ActiveChat>({
-    key: 0,
-    conversationId: null,
-    threadId: "",
-    turns: [],
-    loading: false,
-  });
+  const [chat, setChat] = useState<ActiveChat>({ key: 0, ...EMPTY_CHAT });
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -88,7 +100,7 @@ function DashboardContent() {
 
   /** Starts an empty conversation without leaving the current tab. */
   const resetChat = useCallback(() => {
-    setChat((prev) => ({ key: prev.key + 1, conversationId: null, threadId: "", turns: [], loading: false }));
+    setChat((prev) => ({ key: prev.key + 1, ...EMPTY_CHAT }));
   }, []);
 
   const openChat = useCallback((next: Omit<ActiveChat, "key">) => {
@@ -98,39 +110,63 @@ function DashboardContent() {
   }, []);
 
   const handleNewChat = useCallback(() => {
-    openChat({ conversationId: null, threadId: "", turns: [], loading: false });
+    openChat(EMPTY_CHAT);
   }, [openChat]);
 
-  const handleSelectThread = useCallback(
-    async (thread: ChatThread) => {
-      if (thread.messagesLoaded) {
-        openChat({ conversationId: thread.id, threadId: thread.threadId, turns: thread.turns, loading: false });
+  /** Opens a saved conversation in the chat tab, loading its messages first if needed. */
+  const openConversation = useCallback(
+    async (conversationId: string) => {
+      const cached = threads.find((t) => t.id === conversationId);
+      if (cached?.messagesLoaded) {
+        openChat(chatFromThread(cached));
         return;
       }
-      openChat({ conversationId: thread.id, threadId: thread.threadId, turns: [], loading: true });
+      openChat({
+        ...EMPTY_CHAT,
+        conversationId,
+        incident: cached?.incident ?? null,
+        loading: true,
+      });
       try {
-        const loaded = await loadChatThreadMessages(thread.id);
-        openChat({ conversationId: loaded.id, threadId: loaded.threadId, turns: loaded.turns, loading: false });
+        openChat(chatFromThread(await loadChatThreadMessages(conversationId)));
       } catch {
         setChat((prev) => ({ ...prev, loading: false }));
-        setNotice({ tone: "error", text: `Couldn't load "${thread.title}". Try again.` });
+        setNotice({ tone: "error", text: `Couldn't load "${cached?.title ?? "that evaluation"}". Try again.` });
       }
     },
-    [openChat]
+    [threads, openChat]
+  );
+
+  const handleSelectThread = useCallback(
+    (thread: ChatThread) => void openConversation(thread.id),
+    [openConversation]
   );
 
   const handleConversationSync = useCallback(
-    (params: { conversationId: string; threadId: string; turns: ChatTurn[]; title?: string }) => {
-      setChat((prev) => ({ ...prev, conversationId: params.conversationId, threadId: params.threadId }));
+    (params: {
+      conversationId: string;
+      threadId: string;
+      turns: ChatTurn[];
+      title?: string;
+      incident: IncidentRow | null;
+    }) => {
+      setChat((prev) => ({ ...prev, conversationId: params.conversationId, incident: params.incident }));
       upsertChatThread({
         id: params.conversationId,
         threadId: params.threadId,
         turns: params.turns,
         title: params.title,
+        incident: params.incident,
       });
     },
     []
   );
+
+  /** Keeps the open chat and the history in step after an incident's status changes. */
+  const handleIncidentChange = useCallback((incident: IncidentRow) => {
+    setChat((prev) => (prev.incident?.id === incident.id ? { ...prev, incident } : prev));
+    if (incident.conversationId) setChatThreadIncident(incident.conversationId, incident);
+  }, []);
 
   const handleDeleteThread = useCallback(
     (id: string) => {
@@ -237,9 +273,10 @@ function DashboardContent() {
           <VigilCopilotChat
             key={chat.key}
             initialConversationId={chat.conversationId}
-            initialThreadId={chat.threadId}
             initialTurns={chat.turns}
             loadingThread={chat.loading}
+            incident={chat.incident}
+            onIncidentChange={handleIncidentChange}
             sidebarToggle={sidebarToggle}
             historyCount={threads.length}
             onOpenHistory={() => handleSelectTab("history")}
@@ -285,7 +322,12 @@ function DashboardContent() {
                   />
                 )}
                 {tab === "incident" && (
-                  <IncidentsView latest={latestIncident} onNewIncident={() => setShowNewIncident(true)} />
+                  <IncidentsView
+                    latest={latestIncident}
+                    onNewIncident={() => setShowNewIncident(true)}
+                    onOpenConversation={(id) => void openConversation(id)}
+                    onIncidentChange={handleIncidentChange}
+                  />
                 )}
                 {tab === "services" && <ServicesView />}
                 {tab === "ops" && <DocsAdminAndOpsView />}

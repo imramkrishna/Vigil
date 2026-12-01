@@ -78,6 +78,28 @@ export async function getRecentDeploys(
   });
 }
 
+export async function getOpsServiceById(orgId: string, serviceId: string) {
+  return withOrgContext(orgId, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(opsServices)
+      .where(and(eq(opsServices.id, serviceId), eq(opsServices.orgId, orgId)))
+      .limit(1);
+    return row ?? null;
+  });
+}
+
+/** Deletes a service; its incidents stay, without the link. False if it didn't exist. */
+export async function deleteOpsService(orgId: string, serviceId: string): Promise<boolean> {
+  return withOrgContext(orgId, async (tx) => {
+    const deleted = await tx
+      .delete(opsServices)
+      .where(and(eq(opsServices.id, serviceId), eq(opsServices.orgId, orgId)))
+      .returning({ id: opsServices.id });
+    return deleted.length > 0;
+  });
+}
+
 export async function listOpsServices(orgId: string) {
   return withOrgContext(orgId, async (tx) => {
     return tx
