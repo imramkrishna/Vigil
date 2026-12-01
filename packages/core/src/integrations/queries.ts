@@ -7,7 +7,7 @@ import {
   type IntegrationStatus,
   type OrgIntegration,
 } from "../db";
-import { parseServiceAccountKey } from "../logs/gcp";
+import { parseServiceAccountKey } from "../logs/adapters/gcp-adapter";
 import { decryptSecret, encryptSecret } from "../security";
 
 /** Safe public view of an integration — NEVER includes encryptedSecret or raw credentials. */

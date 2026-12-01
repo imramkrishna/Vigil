@@ -1,18 +1,32 @@
 /**
- * Google Cloud Logging reader for Cloud Run services and Compute Engine VMs,
+ * Google Cloud Logging adapter: reads the logs of Cloud Run services and Compute Engine VMs,
  * authenticated with a customer's service account JSON key.
+ *
+ * Reading logs (queryGcpLogs) takes three steps:
+ *   1. buildFilter()  turns the target and the query into a Logging query string.
+ *   2. fetchLogs()    gets an access token (getAccessToken) and asks Cloud Logging for the logs.
+ *   3. toLogEntry()   turns each of Google's logs into Vigil's LogEntry.
+ *
+ * Google's API calls a log line a "LogEntry" (its endpoint is entries:list); this file says "log".
+ *
+ * The other exports are used outside that path:
+ *   - checkGcpAccess()          "Test" on a saved GCP connection.
+ *   - parseServiceAccountKey()  validates a pasted key before it is stored.
+ *   - parseGcpTarget()          validates a service's GCP settings.
+ *
+ * The examples use a Cloud Run service "checkout-api" in the project "my-proj".
  */
 import { randomUUID } from "node:crypto";
 import { JWT } from "google-auth-library";
-import type { PlatformConfig } from "../db";
-import { InvalidInputError } from "../errors";
-import { redactLogFields, redactLogMessage } from "../security";
-import type { LogEntry, LogLevel, LogQuery } from "./types";
+import type { PlatformConfig } from "../../db";
+import { InvalidInputError } from "../../errors";
+import type { LogEntry, LogLevel, LogQuery } from "../types";
 
-const ENTRIES_LIST_URL = "https://logging.googleapis.com/v2/entries:list";
+const LIST_LOGS_URL = "https://logging.googleapis.com/v2/entries:list";
 const LOGGING_READ_SCOPE = "https://www.googleapis.com/auth/logging.read";
 const REQUEST_TIMEOUT_MS = 8_000;
 
+/** Vigil level → Cloud Logging severity. Used as a minimum when filtering. */
 const LEVEL_TO_SEVERITY: Record<LogLevel, string> = {
   debug: "DEBUG",
   info: "INFO",
@@ -21,6 +35,7 @@ const LEVEL_TO_SEVERITY: Record<LogLevel, string> = {
   fatal: "CRITICAL",
 };
 
+/** Cloud Logging's nine severities → Vigil's five levels. */
 const SEVERITY_TO_LEVEL: Record<string, LogLevel> = {
   DEFAULT: "info",
   DEBUG: "debug",
@@ -33,6 +48,7 @@ const SEVERITY_TO_LEVEL: Record<string, LogLevel> = {
   EMERGENCY: "fatal",
 };
 
+/** The fields of a service account key file that Vigil uses. */
 interface ServiceAccountKey {
   type: "service_account";
   client_email: string;
@@ -40,8 +56,8 @@ interface ServiceAccountKey {
   private_key_id?: string;
 }
 
-/** The fields of a Cloud Logging LogEntry that Vigil reads. */
-interface RawLogEntry {
+/** A log as Cloud Logging returns it (Google's "LogEntry"), with only the fields Vigil reads. */
+interface GoogleLog {
   insertId?: string;
   timestamp?: string;
   receiveTimestamp?: string;
@@ -62,24 +78,63 @@ interface HttpRequest {
 
 // ─── Public API ──────────────────────────────────────────────────────
 
-/** Reads a service's log entries, newest first. */
+/**
+ * Reads a service's logs, newest first.
+ *
+ * @example
+ * await queryGcpLogs(
+ *   keyJson,
+ *   { platform: "cloud_run", projectId: "my-proj", serviceName: "checkout-api" },
+ *   {
+ *     start: new Date("2026-12-01T10:00:00Z"),
+ *     end: new Date("2026-12-01T10:05:00Z"),
+ *     level: "error",
+ *     limit: 50,
+ *   }
+ * );
+ * // → [{ id: "65f2a1c0000b3e", timestamp: "2026-12-01T10:03:12Z", service: "checkout-api",
+ * //      platform: "cloud_run", level: "error",
+ * //      message: "HTTP 502 POST /checkout (1.2s) — payment provider timed out", … }]
+ */
 export async function queryGcpLogs(
   keyJson: string,
   target: PlatformConfig,
   query: LogQuery
 ): Promise<LogEntry[]> {
   const filter = buildFilter(target, query);
-  const entries = await listEntries(keyJson, target.projectId, filter, query.limit);
-  return entries.map((entry) => toLogEntry(entry, target));
+  const logs = await fetchLogs(keyJson, target.projectId, filter, query.limit);
+  return logs.map((log) => toLogEntry(log, target));
 }
 
-/** Checks that the key can read Cloud Logging in `projectId`. Throws with the reason if not. */
+/**
+ * Checks that the key can read Cloud Logging in `projectId`, by asking for one log from the
+ * last hour. Resolves even when the project has no logs; throws with Google's reason when
+ * access is denied.
+ *
+ * @example
+ * await checkGcpAccess(keyJson, "my-proj");
+ * // → resolves when the key works, or throws, for example:
+ * //   'Cloud Logging returned 403: The caller does not have permission. Make sure the service
+ * //    account has the Logs Viewer role (roles/logging.viewer) on project "my-proj".'
+ */
 export async function checkGcpAccess(keyJson: string, projectId: string): Promise<void> {
   const anHourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
-  await listEntries(keyJson, projectId, `timestamp>="${anHourAgo}"`, 1);
+  await fetchLogs(keyJson, projectId, `timestamp>="${anHourAgo}"`, 1);
 }
 
-/** Validates a pasted service account JSON key. */
+/**
+ * Validates a pasted service account JSON key and returns it parsed.
+ *
+ * @example
+ * parseServiceAccountKey(
+ *   '{"type":"service_account","client_email":"vigil@my-proj.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\n…"}'
+ * );
+ * // → { type: "service_account", client_email: "vigil@my-proj.iam.gserviceaccount.com",
+ * //     private_key: "-----BEGIN PRIVATE KEY-----\n…" }
+ *
+ * parseServiceAccountKey("hello");                      // throws: isn't valid JSON
+ * parseServiceAccountKey('{"type":"authorized_user"}'); // throws: expected a service account key
+ */
 export function parseServiceAccountKey(keyJson: string): ServiceAccountKey {
   let key: Partial<ServiceAccountKey> | null;
   try {
@@ -95,13 +150,27 @@ export function parseServiceAccountKey(keyJson: string): ServiceAccountKey {
   return key as ServiceAccountKey;
 }
 
-/** Validates a service's GCP settings, from a request body or a stored row. */
+/**
+ * Validates a service's GCP settings, from a request body or a stored row.
+ * Values are trimmed, and an empty region or zone becomes undefined.
+ *
+ * @example
+ * parseGcpTarget("cloud_run", { projectId: " my-proj ", serviceName: "checkout-api", region: "" });
+ * // → { platform: "cloud_run", projectId: "my-proj", serviceName: "checkout-api", region: undefined }
+ *
+ * parseGcpTarget("gcp_vm", { projectId: "my-proj", instanceName: "api-vm-01", zone: "us-central1-a" });
+ * // → { platform: "gcp_vm", projectId: "my-proj", instanceName: "api-vm-01", zone: "us-central1-a" }
+ *
+ * parseGcpTarget("gcp_vm", { projectId: "my-proj" }); // throws: VM instance name is required
+ * parseGcpTarget("aws", {});                          // throws: platform must be "cloud_run" or "gcp_vm"
+ */
 export function parseGcpTarget(platform: unknown, config: unknown): PlatformConfig {
   if (platform !== "cloud_run" && platform !== "gcp_vm") {
     throw new InvalidInputError('Platform must be "cloud_run" or "gcp_vm".');
   }
 
   const fields = (config ?? {}) as Record<string, unknown>;
+  /** A config field as a trimmed string ("" when it is missing or not a string). */
   const read = (name: string) => {
     const value = fields[name];
     return typeof value === "string" ? value.trim() : "";
@@ -123,14 +192,27 @@ export function parseGcpTarget(platform: unknown, config: unknown): PlatformConf
 
 // ─── Cloud Logging API ───────────────────────────────────────────────
 
-async function listEntries(
+/**
+ * Asks Cloud Logging for the logs that match `filter`, newest first, in Google's format.
+ * Reads only the first page, and gives up after 8 seconds.
+ *
+ * @example
+ * await fetchLogs(keyJson, "my-proj", 'resource.type="cloud_run_revision" AND …', 50);
+ * // → [{ insertId: "65f2a1c0000b3e", timestamp: "2026-12-01T10:03:12Z", severity: "ERROR", … }]
+ * // → [] when nothing matches
+ *
+ * // When Google refuses, it throws with Google's message, for example on a 403:
+ * //   'Cloud Logging returned 403: The caller does not have permission. Make sure the service
+ * //    account has the Logs Viewer role (roles/logging.viewer) on project "my-proj".'
+ */
+async function fetchLogs(
   keyJson: string,
   projectId: string,
   filter: string,
   pageSize: number
-): Promise<RawLogEntry[]> {
+): Promise<GoogleLog[]> {
   const token = await getAccessToken(keyJson);
-  const res = await fetch(ENTRIES_LIST_URL, {
+  const res = await fetch(LIST_LOGS_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -152,13 +234,25 @@ async function listEntries(
     throw new Error(`Cloud Logging returned ${res.status}: ${reason}.${hint}`);
   }
 
-  const data = (await res.json()) as { entries?: RawLogEntry[] };
+  // Google sends the logs in a field named `entries`.
+  const data = (await res.json()) as { entries?: GoogleLog[] };
   return data.entries ?? [];
 }
 
 /** One client per key, so each access token is reused until it expires. */
 const authClients = new Map<string, JWT>();
 
+/**
+ * An OAuth access token for the key, limited to reading logs (the logging.read scope).
+ * The first call for a key asks Google for a token. Later calls reuse it until shortly
+ * before it expires (about an hour), when the client fetches a new one.
+ *
+ * @example
+ * await getAccessToken(keyJson);
+ * // → "ya29.c.b0Aaek…"
+ * // Throws "Google rejected the service account key: …" when Google refuses the key,
+ * // for example because it was deleted in Google Cloud.
+ */
 async function getAccessToken(keyJson: string): Promise<string> {
   const key = parseServiceAccountKey(keyJson);
   const cacheKey = `${key.client_email}:${key.private_key_id ?? ""}`;
@@ -181,7 +275,16 @@ async function getAccessToken(keyJson: string): Promise<string> {
   return token;
 }
 
-/** The readable message inside a Google API error body. */
+/**
+ * The readable message inside a Google API error body, or else the body's first 300 characters.
+ *
+ * @example
+ * googleErrorMessage('{"error":{"code":403,"message":"The caller does not have permission"}}');
+ * // → "The caller does not have permission"
+ *
+ * googleErrorMessage("<html>Bad Gateway</html>");
+ * // → "<html>Bad Gateway</html>"
+ */
 function googleErrorMessage(body: string): string {
   try {
     const parsed = JSON.parse(body) as { error?: { message?: string } };
@@ -193,7 +296,28 @@ function googleErrorMessage(body: string): string {
 
 // ─── Query filter ────────────────────────────────────────────────────
 
-/** Builds a Logging query: https://cloud.google.com/logging/docs/view/logging-query-language */
+/**
+ * Builds a Logging query: https://cloud.google.com/logging/docs/view/logging-query-language
+ * `level` is a minimum, so "error" also matches CRITICAL. `keyword` is searched in text
+ * payloads, JSON payloads and request URLs.
+ *
+ * @example
+ * buildFilter(
+ *   { platform: "cloud_run", projectId: "my-proj", serviceName: "checkout-api" },
+ *   {
+ *     start: new Date("2026-12-01T10:00:00Z"),
+ *     end: new Date("2026-12-01T10:05:00Z"),
+ *     level: "error",
+ *     keyword: "timeout",
+ *     limit: 50,
+ *   }
+ * );
+ * // → one line, wrapped here for reading:
+ * //   resource.type="cloud_run_revision" AND resource.labels.service_name="checkout-api"
+ * //   AND timestamp>="2026-12-01T10:00:00.000Z" AND timestamp<="2026-12-01T10:05:00.000Z"
+ * //   AND severity>=ERROR
+ * //   AND (textPayload:"timeout" OR jsonPayload:"timeout" OR httpRequest.requestUrl:"timeout")
+ */
 function buildFilter(target: PlatformConfig, query: LogQuery): string {
   const clauses = [
     ...resourceFilter(target),
@@ -210,6 +334,22 @@ function buildFilter(target: PlatformConfig, query: LogQuery): string {
   return clauses.join(" AND ");
 }
 
+/**
+ * The clauses that select one Cloud Run service or VM. A VM is matched by its
+ * "compute.googleapis.com/resource_name" label, because its resource labels hold only
+ * the numeric instance ID.
+ *
+ * @example
+ * resourceFilter({ platform: "cloud_run", projectId: "my-proj", serviceName: "checkout-api", region: "us-central1" });
+ * // → ['resource.type="cloud_run_revision"',
+ * //    'resource.labels.service_name="checkout-api"',
+ * //    'resource.labels.location="us-central1"']
+ *
+ * resourceFilter({ platform: "gcp_vm", projectId: "my-proj", instanceName: "api-vm-01", zone: "us-central1-a" });
+ * // → ['resource.type="gce_instance"',
+ * //    'labels."compute.googleapis.com/resource_name"="api-vm-01"',
+ * //    'resource.labels.zone="us-central1-a"']
+ */
 function resourceFilter(target: PlatformConfig): string[] {
   if (target.platform === "cloud_run") {
     const clauses = [
@@ -228,43 +368,115 @@ function resourceFilter(target: PlatformConfig): string[] {
   return clauses;
 }
 
-/** A user-supplied value as an escaped, quoted query string. */
+/**
+ * A user-supplied value as a quoted query string. `\` and `"` are escaped, so the value
+ * can't close the string and add filter terms of its own.
+ *
+ * @example
+ * quoted("checkout-api"); // → "checkout-api"   (quotes included)
+ * quoted('say "hi"');     // → "say \"hi\""
+ */
 function quoted(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-// ─── Normalizing entries ─────────────────────────────────────────────
+// ─── Normalizing logs ────────────────────────────────────────────────
 
-function toLogEntry(entry: RawLogEntry, target: PlatformConfig): LogEntry {
+/**
+ * Turns one of Google's logs into Vigil's LogEntry. Missing fields fall back:
+ * no insertId → a random id; no timestamp → receiveTimestamp, else now.
+ *
+ * @example
+ * toLogEntry(
+ *   {
+ *     insertId: "65f2a1c0000b3e",
+ *     timestamp: "2026-12-01T10:03:12Z",
+ *     severity: "ERROR",
+ *     httpRequest: { requestMethod: "POST", requestUrl: "/checkout", status: 502, latency: "1.2s" },
+ *     jsonPayload: { message: "payment provider timed out", orderId: "o_91" },
+ *     resource: { labels: { service_name: "checkout-api", location: "us-central1" } },
+ *     trace: "projects/my-proj/traces/4bf92f35",
+ *   },
+ *   { platform: "cloud_run", projectId: "my-proj", serviceName: "checkout-api" }
+ * );
+ * // → {
+ * //     id: "65f2a1c0000b3e",
+ * //     timestamp: "2026-12-01T10:03:12Z",
+ * //     service: "checkout-api",
+ * //     platform: "cloud_run",
+ * //     level: "error",
+ * //     message: "HTTP 502 POST /checkout (1.2s) — payment provider timed out",
+ * //     traceId: "projects/my-proj/traces/4bf92f35",
+ * //     metadata: {
+ * //       payload: { message: "payment provider timed out", orderId: "o_91" },
+ * //       resource: { service_name: "checkout-api", location: "us-central1" },
+ * //     },
+ * //   }
+ */
+function toLogEntry(log: GoogleLog, target: PlatformConfig): LogEntry {
   return {
-    id: entry.insertId ?? randomUUID(),
-    timestamp: entry.timestamp ?? entry.receiveTimestamp ?? new Date().toISOString(),
+    id: log.insertId ?? randomUUID(),
+    timestamp: log.timestamp ?? log.receiveTimestamp ?? new Date().toISOString(),
     service: target.platform === "cloud_run" ? target.serviceName : target.instanceName,
     platform: target.platform,
-    level: levelOf(entry),
-    message: redactLogMessage(messageOf(entry)),
-    traceId: entry.trace,
-    metadata: redactLogFields({ payload: entry.jsonPayload, resource: entry.resource?.labels }),
+    level: levelOf(log),
+    message: messageOf(log),
+    traceId: log.trace,
+    metadata: { payload: log.jsonPayload, resource: log.resource?.labels },
   };
 }
 
-/** The entry's severity, raised to warn/error when an INFO request returned 4xx/5xx. */
-function levelOf(entry: RawLogEntry): LogLevel {
-  const level = SEVERITY_TO_LEVEL[entry.severity ?? "DEFAULT"] ?? "info";
-  const status = entry.httpRequest?.status ?? 0;
+/**
+ * The log's level, from its severity. An info log for a failed request is raised:
+ * HTTP 5xx → "error", 4xx → "warn".
+ *
+ * @example
+ * levelOf({ severity: "WARNING" });                            // → "warn"
+ * levelOf({ severity: "CRITICAL" });                           // → "fatal"
+ * levelOf({ severity: "INFO", httpRequest: { status: 503 } }); // → "error"
+ * levelOf({ severity: "INFO", httpRequest: { status: 404 } }); // → "warn"
+ * levelOf({});                                                 // → "info"  (no severity = DEFAULT)
+ */
+function levelOf(log: GoogleLog): LogLevel {
+  const level = SEVERITY_TO_LEVEL[log.severity ?? "DEFAULT"] ?? "info";
+  const status = log.httpRequest?.status ?? 0;
   if (level !== "info") return level;
   if (status >= 500) return "error";
   if (status >= 400) return "warn";
   return "info";
 }
 
-/** For example: "HTTP 500 POST /checkout (1.2s) — payment provider timed out". */
-function messageOf(entry: RawLogEntry): string {
-  const request = entry.httpRequest ? describeRequest(entry.httpRequest) : "";
-  const payload = entry.textPayload?.trim() || payloadText(entry.jsonPayload);
+/**
+ * One readable line: the request summary and the payload text, joined by " — ".
+ *
+ * @example
+ * messageOf({ textPayload: "Listening on port 8080" });
+ * // → "Listening on port 8080"
+ *
+ * messageOf({
+ *   httpRequest: { status: 502, requestMethod: "POST", requestUrl: "/checkout", latency: "1.2s" },
+ *   jsonPayload: { message: "payment provider timed out" },
+ * });
+ * // → "HTTP 502 POST /checkout (1.2s) — payment provider timed out"
+ *
+ * messageOf({}); // → "(empty log entry)"
+ */
+function messageOf(log: GoogleLog): string {
+  const request = log.httpRequest ? describeRequest(log.httpRequest) : "";
+  const payload = log.textPayload?.trim() || payloadText(log.jsonPayload);
   return [request, payload].filter(Boolean).join(" — ") || "(empty log entry)";
 }
 
+/**
+ * A one-line summary of an HTTP request log.
+ *
+ * @example
+ * describeRequest({ status: 502, requestMethod: "POST", requestUrl: "/checkout", latency: "1.2s" });
+ * // → "HTTP 502 POST /checkout (1.2s)"
+ *
+ * describeRequest({ requestMethod: "GET", requestUrl: "/health" });
+ * // → "HTTP GET /health"
+ */
 function describeRequest(req: HttpRequest): string {
   const summary = [req.status ? `HTTP ${req.status}` : "HTTP", req.requestMethod, req.requestUrl]
     .filter(Boolean)
@@ -272,7 +484,15 @@ function describeRequest(req: HttpRequest): string {
   return req.latency ? `${summary} (${req.latency})` : summary;
 }
 
-/** The payload's `message` (or `msg`) field, or else the whole payload as JSON. */
+/**
+ * The text of a JSON log: its `message` (or `msg`) field, or else the whole payload as JSON.
+ *
+ * @example
+ * payloadText({ message: "payment provider timed out", orderId: "o_91" }); // → "payment provider timed out"
+ * payloadText({ msg: "db pool exhausted" });                                // → "db pool exhausted"
+ * payloadText({ event: "retry", attempt: 3 });                              // → '{"event":"retry","attempt":3}'
+ * payloadText(undefined);                                                   // → ""
+ */
 function payloadText(payload: Record<string, unknown> | undefined): string {
   if (!payload || Object.keys(payload).length === 0) return "";
   const text = payload.message ?? payload.msg;

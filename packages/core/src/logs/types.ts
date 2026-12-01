@@ -3,7 +3,7 @@ import type { DeploymentPlatform } from "../db";
 export const LOG_LEVELS = ["debug", "info", "warn", "error", "fatal"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-/** One log line, normalized and redacted. */
+/** One log line, normalized from the provider's format. */
 export interface LogEntry {
   id: string;
   timestamp: string;

@@ -8,11 +8,11 @@ import {
   type PublicOrgIntegration,
 } from "../integrations";
 import { getServiceByName } from "../services";
-import { checkGcpAccess, parseGcpTarget, queryGcpLogs } from "./gcp";
+import { checkGcpAccess, parseGcpTarget, queryGcpLogs } from "./adapters/gcp-adapter";
 import type { ConnectionTestResult, LogEntry, LogLevel } from "./types";
 
 export * from "./types";
-export { parseGcpTarget } from "./gcp";
+export { parseGcpTarget } from "./adapters/gcp-adapter";
 
 /** With no start time, a query covers the last 5 minutes (a live tail). */
 const TAIL_WINDOW_MS = 5 * 60_000;
@@ -64,9 +64,9 @@ export async function testServiceConnection(
     const keyJson = await loadServiceAccountKey(orgId, integrationId);
     const end = new Date();
     const start = new Date(end.getTime() - 60 * 60_000);
-    const entries = await queryGcpLogs(keyJson, target, { start, end, limit: 1 });
+    const logs = await queryGcpLogs(keyJson, target, { start, end, limit: 1 });
 
-    if (entries.length > 0) return "Connected. Found recent logs for this service.";
+    if (logs.length > 0) return "Connected. Found recent logs for this service.";
     const fields = target.platform === "cloud_run" ? "service name and region" : "instance name and zone";
     return `Connected, but there are no logs in the last hour. Check the ${fields}.`;
   });

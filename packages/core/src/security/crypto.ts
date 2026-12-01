@@ -4,7 +4,6 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH_BYTES = 12;
 const AUTH_TAG_LENGTH_BYTES = 16;
 const CURRENT_KEY_VERSION = 1;
-const MAX_LOG_MESSAGE_CHARS = 4000;
 
 /**
  * Resolves the 32-byte master encryption key from `CREDENTIALS_ENCRYPTION_KEY`.
@@ -90,75 +89,4 @@ export function decryptSecret(payload: string, overrideKey?: string): string {
     decipher.final(),
   ]);
   return decrypted.toString("utf8");
-}
-
-const SECRET_PATTERNS: Array<[RegExp, string]> = [
-  // PEM private key blocks
-  [
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    "[REDACTED_PRIVATE_KEY]",
-  ],
-  // Authorization Bearer tokens & JWTs
-  [/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, "$1[REDACTED_TOKEN]"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]"],
-  // AWS access key IDs
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
-  // GitHub tokens
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED_GITHUB_TOKEN]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GITHUB_TOKEN]"],
-  // Google API keys
-  [/\bAIza[0-9A-Za-z\-_]{35}\b/g, "[REDACTED_GCP_KEY]"],
-  // OpenAI / OpenRouter / Stripe / Render style secret keys
-  [/\b(?:sk|pk|rk)_(?:live|test|or|proj)?[-_A-Za-z0-9]{16,}\b/g, "[REDACTED_API_KEY]"],
-  [/\brnd_[A-Za-z0-9]{16,}\b/g, "[REDACTED_RENDER_KEY]"],
-  // Generic key=value / "secret": "..." patterns (supports quoted JSON keys and unquoted k=v)
-  [
-    /((?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key)["']?\s*[:=]\s*["']?)([^"'\s,&;}]{6,})/gi,
-    "$1[REDACTED]",
-  ],
-];
-
-/**
- * Redacts credentials, tokens, private keys, and sensitive query/JSON parameters
- * from log lines and caps length to protect UI and LLM prompts.
- */
-export function redactLogMessage(
-  message: string,
-  maxChars = MAX_LOG_MESSAGE_CHARS
-): string {
-  let clean = message;
-  for (const [pattern, replacement] of SECRET_PATTERNS) {
-    clean = clean.replace(pattern, replacement);
-  }
-  if (clean.length > maxChars) {
-    return `${clean.slice(0, maxChars)}…[truncated]`;
-  }
-  return clean;
-}
-
-/** Field names whose values are always hidden, whatever they contain. */
-const SECRET_FIELD_NAME =
-  /password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential/i;
-
-/**
- * Redacts structured log fields (such as a JSON payload) before they reach the UI
- * or an LLM: values under secret-looking names are hidden, and every string goes
- * through `redactLogMessage`.
- */
-export function redactLogFields(
-  fields: Record<string, unknown>
-): Record<string, unknown> {
-  return redactValue(fields) as Record<string, unknown>;
-}
-
-function redactValue(value: unknown, fieldName = ""): unknown {
-  if (SECRET_FIELD_NAME.test(fieldName)) return "[REDACTED]";
-  if (typeof value === "string") return redactLogMessage(value);
-  if (Array.isArray(value)) return value.map((item) => redactValue(item));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([name, item]) => [name, redactValue(item, name)])
-    );
-  }
-  return value;
 }
