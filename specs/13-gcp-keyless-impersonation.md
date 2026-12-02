@@ -1,24 +1,24 @@
 # Spec 13: Keyless GCP Access with Per-Org Service Account Impersonation
 
-**Status:** Planned
-**Extends:** [Spec 12: Multi-Cloud Integrations & Live Logs](./12-multi-cloud-integrations-and-live-logs.md) (GCP section)
-**Related:** [Spec 07: Security & Threat Model](./07-security-and-threat-model.md)
+**Status:** Planned (the next step for GCP access)
+**Extends:** [Spec 12: Cloud Integrations, Database Design & Live Logs](./12-multi-cloud-integrations-and-live-logs.md)
+**Related:** [Spec 07: Security & Threat Model](./07-security-and-threat-model.md), [Spec 14: Log Monitoring & Automatic Incidents](./14-log-monitoring-and-auto-incidents.md) (Phase 2 push authentication)
 **Fixes:**
-- Customers must upload JSON key files to connect GCP (`service_account_json`).
-- One shared Vigil identity serves all tenants (`iam_delegation`), so one tenant can read another tenant's logs.
+- Customers must upload JSON key files to connect GCP. `service_account_json` is the only method today, and Vigil stores every key (encrypted).
+- The obvious keyless shortcut, one shared Vigil identity for all tenants, would let one tenant read another tenant's logs. This design avoids it.
 
 ---
 
 ## 1. Problem
 
-Vigil reads Cloud Logging for customers' Cloud Run services and GCP VMs. Today it has two ways to authenticate, and both have problems.
+Vigil reads Cloud Logging for customers' Cloud Run services and GCP VMs. Today it has exactly one way to authenticate, and the obvious way to go keyless has a worse problem.
 
-| Auth method | How it works today | Problem |
+| Auth method | How it works | Problem |
 | :--- | :--- | :--- |
-| `service_account_json` | The customer creates a key file and pastes it into Vigil. We store it encrypted. | We hold a long-lived secret for every tenant. If it leaks, someone else can read the customer's logs until the customer notices and deletes the key. Many companies block key creation by org policy. |
-| `iam_delegation` | The customer grants **one shared** Vigil service account `roles/logging.viewer`. Vigil authenticates as that account (`GCP_VIGIL_SA_JSON` or ADC). | **Cross-tenant leak.** Tenants A and B both grant the same account. Tenant A types tenant B's project ID into Vigil, Vigil reads B's logs, and GCP allows it because B did grant that account. GCP has no `ExternalId` equivalent to AWS STS to prevent this. |
+| `service_account_json` (**today, the only method**) | The customer creates a key file and pastes it into Vigil. `createOrgIntegration` validates it and stores it AES-256-GCM encrypted. The adapter signs in with it (`getAccessToken` in `packages/core/src/logs/adapters/gcp-adapter.ts`). | We hold a long-lived secret for every tenant. If it leaks, someone else can read the customer's logs until the customer notices and deletes the key. Many companies block key creation with an org policy. |
+| One shared Vigil service account (**not built; the shortcut to avoid**) | The customer grants **one shared** Vigil service account `roles/logging.viewer`, and Vigil signs in as that account. | **Cross-tenant leak.** Tenants A and B both grant the same account. Tenant A types tenant B's project ID into Vigil, Vigil reads B's logs, and GCP allows it because B did grant that account. GCP has no equivalent of AWS STS's `ExternalId` to prevent this. |
 
-Vigil also needs its own key (`GCP_VIGIL_SA_JSON`) to run anywhere, and running locally without one fails with `Could not load the default credentials`.
+Keyless access also needs Vigil to have its own Google identity. Without one, running locally fails with `Could not load the default credentials`.
 
 ## 2. Solution: copy the Datadog model
 
@@ -136,7 +136,7 @@ gcloud projects add-iam-policy-binding vigil-prod \
 
 **Step 6: Let yourself act as the base account (local development)**
 
-This replaces `GCP_VIGIL_SA_JSON` on your laptop.
+No key file is needed on your laptop.
 1. Search `Service Accounts` → click `vigil-base` → **Principals with access** tab → **Grant access**.
 2. **New principals:** your own Google email.
 3. **Role:** `Service Account Token Creator` → **Save**.
@@ -146,7 +146,7 @@ This replaces `GCP_VIGIL_SA_JSON` on your laptop.
      --impersonate-service-account=vigil-base@vigil-prod.iam.gserviceaccount.com
    ```
 
-Locally, Vigil now behaves exactly as it does in production, with no key file. This also fixes the `Could not load the default credentials` error from running `packages/core/src/test.ts`.
+Locally, Vigil now behaves exactly as it does in production, with no key file. Without this step, Vigil's first request for a base token fails with `Could not load the default credentials`.
 
 **Step 7: Quota check (later)**
 
@@ -196,13 +196,13 @@ Each phase can be merged on its own. Phases 1–4 are backend, 5 is UI, and 6 is
 
 ### Phase 0: GCP setup
 - [ ] Complete section 3A for `vigil-dev`. Production setup can come later.
-- [ ] Run `packages/core/src/test.ts` locally after 3A step 6 to confirm ADC works.
+- [ ] After 3A step 6, confirm that ADC works: `gcloud auth application-default print-access-token` prints a token.
 
 ### Phase 1: Types and config
 1. In `packages/core/src/db/schema/integrations.ts`, add `"gcp_impersonation"` to `INTEGRATION_AUTH_METHODS`. The column is `text` with a TypeScript-only enum, so this needs **no migration**. Run `drizzle-kit generate` anyway to confirm it produces no diff.
-2. Mirror the change in `apps/web/types/vigil.ts` (`IntegrationAuthMethod`).
-3. Update the `publicConfig` comment in the schema to list `customerSaEmail` and `vigilPrincipalEmail`.
-4. Add the env var `GCP_VIGIL_PROJECT_ID` (for example `vigil-dev`) and document it in the root README and `.env.example`.
+2. In `apps/web/types/vigil.ts`, `OrgIntegrationRow` has no `authMethod` field today. Add it, and add `customerSaEmail` and `vigilPrincipalEmail` to its `publicConfig` type, so the UI can label keyless connections. `listOrgIntegrations` already returns `authMethod`.
+3. Update the `publicConfig` comment in the schema (today: "`projectId` and the key's `clientEmail`") to also list `customerSaEmail` and `vigilPrincipalEmail`.
+4. Add the env var `GCP_VIGIL_PROJECT_ID` (for example `vigil-dev`), and document it in the root README and `.env.example` ([Spec 10, section 2](./10-local-dev-testing-and-ci.md)).
 
 ### Phase 2: Create the org principal
 1. New file `packages/core/src/integrations/gcp-principal.ts`:
@@ -213,29 +213,42 @@ Each phase can be merged on its own. Phases 1–4 are backend, 5 is UI, and 6 is
      - `POST https://iam.googleapis.com/v1/projects/{GCP_VIGIL_PROJECT_ID}/serviceAccounts` with `accountId` and a `displayName` of `Vigil org <orgId>`.
      - Treat `409` as success.
      - Return the email.
-2. New endpoint `POST /api/ops/integrations/gcp/principal` (`admin+`). It calls `ensureOrgPrincipal(req.orgId)` and returns `{ principalEmail }`. The org ID comes **only** from the session, never from the request body.
+2. New endpoint `POST /api/ops/integrations/gcp/principal` (`admin` or `lead`, the same roles that can create connections). It calls `ensureOrgPrincipal(req.auth.orgId)` and returns `{ principalEmail }`. The org ID comes **only** from the session, never from the request body.
 3. Newly created service accounts can take up to about 60 seconds to work. The wizard's first step calls this endpoint, so the account exists long before the customer finishes the Console steps.
 
 ### Phase 3: Token resolution in the adapter
-In `packages/core/src/logs/adapters/gcp.adapter.ts`, `resolveGcpAccessToken`:
-1. Add a first branch for `authMethod === "gcp_impersonation"`:
-   - Read `customerSaEmail` from `publicConfig`. Compute the org principal from the integration's **`orgId` column**, not from `publicConfig`.
-   - Build `Impersonated` with `sourceClient` set to the base ADC client, `delegates: [orgPrincipal]`, `targetPrincipal: customerSaEmail`, the `logging.read` scope, and `lifetime: 3600`.
-   - Return the token.
-2. **Cache tokens** in memory, keyed by integration ID, until 5 minutes before they expire. Without a cache, every log query makes an extra IAM call.
-3. Map errors to `ProviderAuthError` with messages that name the customer step (see section 7).
-4. Pass `orgId` into the adapter's options if it isn't already available there.
+Today the adapter takes a key string:
+- `queryGcpLogs(keyJson, target, query)` and `checkGcpAccess(keyJson, projectId)` both receive one.
+- `getAccessToken(keyJson)` keeps one JWT client per key, so each token is reused until shortly before it expires.
+- In `packages/core/src/logs/index.ts`, `loadServiceAccountKey` decrypts the key for the connection.
+
+Change it like this:
+1. **Replace the key string with a small credentials type** with two shapes:
+   - "key", carrying the key JSON
+   - "impersonation", carrying the connection's `orgId` and `customerSaEmail`
+
+   `queryGcpLogs` and `checkGcpAccess` take this type instead of `keyJson`. In `logs/index.ts`, `loadServiceAccountKey` becomes `loadGcpCredentials(orgId, integrationId)`, which builds the right shape from the connection's `authMethod`. No call site passes fields it doesn't use.
+2. **Add the impersonation branch** in `getAccessToken`:
+   - Compute the org principal from the connection's **`org_id` column**, never from `publicConfig`.
+   - Build `Impersonated` with:
+     - `sourceClient` set to the base ADC client (`GoogleAuth`)
+     - `delegates: [orgPrincipal]`
+     - `targetPrincipal: customerSaEmail`
+     - the `logging.read` scope
+     - `lifetime: 3600`
+3. **Cache one client per connection ID**, the same way JWT clients are cached per key today, and reuse its token until 5 minutes before it expires. Without a cache, every log query makes an extra IAM call.
+4. **Map errors** to the messages in section 7, following the adapter's existing pattern of adding a hint to Google's error text (it already does this for `403`). User-fixable setup problems throw `InvalidInputError`, so the API returns `400`.
 
 ### Phase 4: Create and test endpoints
-1. Update the create-integration controller to accept `gcp_impersonation` with `projectId` and `customerSaEmail`:
+1. `POST /api/ops/integrations` (`createIntegrationController`) requires `serviceAccountKey` today. Make it also accept `authMethod: "gcp_impersonation"`, with `projectId` and `customerSaEmail` instead of a key:
    - Validate `customerSaEmail` against `^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9-]+\.iam\.gserviceaccount\.com$`.
    - **Reject** any email in Vigil's own project (`@${GCP_VIGIL_PROJECT_ID}.iam…`).
    - Save `vigilPrincipalEmail`.
    - Leave `encryptedSecret` as `NULL`.
-2. Update `POST /integrations/:id/test`:
-   1. Mint the impersonated token.
-   2. Call `entries:list` with `pageSize: 1` on `projects/<projectId>`.
-   3. Set the status to `connected` or `error`, with the mapped message.
+   - In `packages/core/src/integrations/queries.ts`, add a second create function for this method next to `createOrgIntegration`, instead of one function with optional fields for both.
+2. `POST /api/ops/integrations/:id/test` (`testIntegrationConnection`) needs no new flow:
+   1. It calls `checkGcpAccess` with the connection's credentials, which reads one log from the last hour in `projects/<projectId>`.
+   2. It sets the status to `connected` or `error`, with the mapped message.
 
 ### Phase 5: Connect wizard UI
 In `apps/web/components/ops/IntegrationsSettingsPanel.tsx`, add **"Keyless (recommended)"** as the default GCP option:
@@ -244,11 +257,10 @@ In `apps/web/components/ops/IntegrationsSettingsPanel.tsx`, add **"Keyless (reco
 3. **Step 3:** inputs for Project ID and customer SA email, then **Test connection**. Show the mapped error inline, and keep the wizard open on failure.
 4. Move the old JSON-key option behind "Other methods" and label it "Not recommended".
 
-### Phase 6: Migration and cleanup
-1. Show a banner on existing `iam_delegation` integrations: "Upgrade to keyless". It reopens the wizard with the project ID pre-filled.
-2. Once no `iam_delegation` rows remain, remove that branch and `GCP_VIGIL_SA_JSON` from the adapter.
-3. When an org is deleted, delete its org principal (`DELETE …/serviceAccounts/{email}`). Keep the principal when a single integration is deleted, because other integrations of the same org may use it.
-4. Delete `packages/core/src/test.ts`, or turn it into a test.
+### Phase 6: Moving existing connections and cleanup
+1. Show a banner on existing `service_account_json` connections: "Switch to keyless". It reopens the wizard with the project ID pre-filled. After switching, the wizard reminds the customer to delete the old key in Google Cloud. Vigil deletes its encrypted copy when the old connection is deleted.
+2. Keep `service_account_json` as an "Other methods" option. Some customers' org policies block outside principals (see section 7), and for them a key is the only way in.
+3. When an org is deleted, delete its org principal (`DELETE …/serviceAccounts/{email}`). Keep the principal when a single connection is deleted, because the org's other connections may use it.
 
 ---
 
@@ -258,10 +270,10 @@ In `apps/web/components/ops/IntegrationsSettingsPanel.tsx`, add **"Keyless (reco
 | :--- | :--- |
 | `INTEGRATION_AUTH_METHODS` | Add `gcp_impersonation` |
 | `org_integrations.publicConfig` | New fields `customerSaEmail` and `vigilPrincipalEmail` |
-| Env | Add `GCP_VIGIL_PROJECT_ID`. `GCP_VIGIL_SA_JSON` is deprecated |
-| API | New `POST /api/ops/integrations/gcp/principal`. Create and test endpoints accept the new method |
-| Core | New `integrations/gcp-principal.ts`. New branch and token cache in `gcp.adapter.ts` |
-| Web | Connect wizard in `IntegrationsSettingsPanel.tsx` |
+| Env | Add `GCP_VIGIL_PROJECT_ID` |
+| API | New `POST /api/ops/integrations/gcp/principal`. The create and test endpoints accept the new method |
+| Core | New `integrations/gcp-principal.ts`. In `logs/adapters/gcp-adapter.ts`: a credentials type, an impersonation branch and a per-connection client cache. In `logs/index.ts`: `loadGcpCredentials` |
+| Web | Connect wizard in `IntegrationsSettingsPanel.tsx`, and `authMethod` in `OrgIntegrationRow` |
 
 ## 6. Security notes
 - **The base SA is the key to everything.** If someone takes it over, they can act as every org principal and therefore read every tenant's logs. This is the same position Datadog is in. To protect it:
@@ -286,16 +298,16 @@ In `apps/web/components/ops/IntegrationsSettingsPanel.tsx`, add **"Keyless (reco
 | Org principal was just created | 403 or 404 for about 60 seconds | Retry once after 10 seconds, then show "Vigil's account is still being set up. Try again in a minute." |
 | Base SA not set up (dev) | `Could not load the default credentials` | Server log: "Run section 3A step 6 of Spec 13." This is never shown to customers. |
 | Vigil project hits the 100-SA limit | `ensureOrgPrincipal` returns 429 or quota error | Alert ops. The wizard says "GCP connections are temporarily unavailable." |
-| Customer revokes access | Next query returns 403 | Set the integration to `error` with the mapped message. The investigation falls back to deploy telemetry (Spec 12). |
+| Customer revokes access | Next query returns 403 | Set the connection to `error` with the mapped message. The log tools return that message to the agent, which carries on with deploys and runbooks. |
 
 ## 8. Non-goals
 - Workload Identity Federation for running Vigil outside GCP (separate task).
-- Push-based log delivery through a log sink and Pub/Sub for continuous alerting.
+- Push-based log delivery through a log sink and Pub/Sub for continuous alerting. This is now covered by [Spec 14](./14-log-monitoring-and-auto-incidents.md), which can also sign its push requests as the customer SA from this spec.
 - Metrics and traces from GCP.
 - Automating the customer's setup (Terraform module or one-click deploy). This may come later.
 
 ## 9. Acceptance criteria
-- [ ] Section 3A is done for `vigil-dev`, and Vigil runs locally with no `GCP_VIGIL_SA_JSON` and no key file.
+- [ ] Section 3A is done for `vigil-dev`, and Vigil runs locally with no key file.
 - [ ] `gcp_impersonation` exists in the core and web types.
 - [ ] `ensureOrgPrincipal` is idempotent. Calling it twice creates one service account.
 - [ ] Log queries for a `gcp_impersonation` integration succeed end to end against a real test project.
@@ -304,5 +316,5 @@ In `apps/web/components/ops/IntegrationsSettingsPanel.tsx`, add **"Keyless (reco
 - [ ] Tokens are cached. Repeated queries within an hour make no extra IAM calls.
 - [ ] Each failure case in section 7 shows its mapped message.
 - [ ] The wizard shows the steps from section 3B with real values and Copy buttons, and keyless is the default.
-- [ ] Existing `iam_delegation` integrations show the upgrade banner.
+- [ ] Existing `service_account_json` connections show the "Switch to keyless" banner.
 - [ ] `encryptedSecret` is `NULL` for every `gcp_impersonation` row.

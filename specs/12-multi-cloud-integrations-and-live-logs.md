@@ -1,103 +1,88 @@
-# Spec 12: Multi-Cloud Integrations, Consistent Database Design & Live Logs
+# Spec 12: Cloud Integrations, Database Design & Live Logs
 
-**Status:** Planned (Foundation for multi-tenant cloud logging across all platforms)
-**Extends:** [Spec 03: Multi-Platform Live Logs & `logUrl` Integration](./03-live-logs-and-platform-adapters.md)
+**Status:** Implemented for GCP (Cloud Run and GCP VM). AWS, Render, Vercel and Linux VPS support is **deferred**, a decision made on 2026-11-30 (section 8).
+**Extends:** [Spec 03: Live Logs API & Evidence Drawer](./03-live-logs-and-platform-adapters.md)
 **Depends on:** [Spec 07: Security & Threat Model](./07-security-and-threat-model.md)
+**Next steps:** [Spec 13](./13-gcp-keyless-impersonation.md) (keyless GCP access) and [Spec 14](./14-log-monitoring-and-auto-incidents.md) (log monitoring and automatic incidents).
+
+> **History.** This spec first planned seven platforms: Cloud Run, GCP VM, AWS Lambda, AWS EC2, Render, Vercel and Linux VPS. All of them were built, then cut back to GCP only, so the GCP path could stay small and readable. Migration 0006 dropped the VPS push buffer (`ops_service_logs`) and `ops_services.log_url`. This version documents what exists. The multi-cloud plan is kept as deferred scope.
 
 ---
 
 ## 1. Overview & Supported Platforms
 
-Vigil must retrieve live log tails (`getLiveLogs`) and timestamp-bounded logs (`getLogsByTimestamp`) across **any customer's cloud infrastructure** — not just the platform operator's own environment — while maintaining a single, consistent database design and strong credential isolation.
+Vigil reads logs from each customer's **own** GCP project, through a connection the customer adds in Settings. Credentials are isolated from the service catalog.
 
-This specification covers all **7 target runtime platforms** under one unified architecture:
-
-| Platform Identifier | Cloud / Environment | Log Retrieval Model |
+| Platform identifier | Environment | Log source |
 | :--- | :--- | :--- |
-| **`cloud_run`** | Google Cloud Run (Serverless) | Pull — Google Cloud Logging API (`cloud_run_revision`) |
-| **`gcp_vm`** | Google Cloud Compute Engine (GCP VPS) | Pull — Google Cloud Logging API (`gce_instance` via Ops Agent) |
-| **`aws_lambda`** | AWS Lambda (Serverless) | Pull — AWS CloudWatch Logs (`FilterLogEvents`) |
-| **`aws_ec2`** | AWS EC2 | Pull — AWS CloudWatch Logs (CloudWatch Agent log group) |
-| **`render`** | Render Services | Pull — Render Logs REST API (or Push via Log Streams) |
-| **`vercel`** | Vercel Projects | Pull — Vercel Deployment Events API (or Push via Log Drains) |
-| **`vps`** / **`custom`** | Generic Linux VPS (DigitalOcean, Hetzner, bare-metal) or custom HTTP endpoint | Push — `POST /api/ingest/logs` into rolling buffer (`ops_service_logs`), or SSRF-checked Pull from `logUrl` |
+| **`cloud_run`** | Google Cloud Run | Cloud Logging, `resource.type="cloud_run_revision"`, filtered by service name and optionally region (`resource.labels.location`) |
+| **`gcp_vm`** | Google Compute Engine, with the Ops Agent | Cloud Logging, `resource.type="gce_instance"`, matched by the `compute.googleapis.com/resource_name` label and optionally zone |
 
 ---
 
-## 2. Cons & Risks of the Current Design
+## 2. What This Design Fixed
 
-Before changing the schema, here are the concrete architectural, security, and operational drawbacks of the current implementation in `packages/core/src/db/schema.ts`, `packages/core/src/ops/logs.ts`, and `packages/graphs/src/tools.ts`:
+These were the problems with the original design (global `.env` credentials and a single `logs.ts`). This is where each one stands now:
 
-| # | Con / Flaw in Current Design | Impact | Where It Exists Today |
-| :--- | :--- | :--- | :--- |
-| **1** | **Global server `.env` credentials only** (`GCP_ACCESS_TOKEN`, `RENDER_API_KEY`, `VERCEL_TOKEN`, `AWS_CLOUDWATCH_TOKEN`) | Completely single-tenant. External organizations that sign up on Vigil cannot connect their own GCP, AWS, Render, or Vercel accounts at all. | `packages/core/src/ops/logs.ts` |
-| **2** | **Short-lived raw GCP access tokens** | `GCP_ACCESS_TOKEN` minted by `gcloud auth print-access-token` expires every **60 minutes**, breaking live logs silently unless manually rotated. | `packages/core/src/ops/logs.ts` (`fetchCloudRunLogs`) |
-| **3** | **Severe secret-leak risk in `ops_services.platform_config`** | `GET /api/ops/services` returns the entire `ops_services` row directly to the browser (including `viewer` roles). Worse, the LangGraph tool `lookup_service` runs `JSON.stringify(rows)` directly into the LLM prompt. Putting *any* API key or Service Account JSON inside `ops_services` leaks customer secrets straight to browser DevTools and external LLM providers. | `apps/api/src/controllers/ops.controller.ts` & `packages/graphs/src/tools.ts` |
-| **4** | **Credential duplication across services** | A team with 6 Cloud Run services and 2 GCP VMs in the same project would have to configure and rotate credentials 8 separate times if credentials lived on `ops_services`. | `packages/core/src/db/schema.ts` (`ops_services`) |
-| **5** | **Missing Cloud Run `httpRequest` & region filtering** | Cloud Run writes HTTP 500/502/504 errors into `entry.httpRequest` with empty `textPayload` and `jsonPayload`. Currently those entries degrade to `"Cloud Run log entry"`, losing the exact HTTP method, path, status code, and latency. Region (`resource.labels.location`) is also not filtered. | `packages/core/src/ops/logs.ts` (`fetchCloudRunLogs`) |
-| **6** | **No safe pattern for generic Linux VPS / GCP VMs** | Generic VPS machines (DigitalOcean, Hetzner, bare-metal Linux) have no managed cloud log API. Asking customers for SSH private keys is a huge security risk and operational burden. | Missing entirely |
-| **7** | **No exact timestamp-window queries (`getLogsByTimestamp`)** | `fetchLogs` only supports `sinceMinutes` relative to `now`. During post-deploy triage or postmortem drafting, engineers and the LangGraph agent need exact `[startTime, endTime]` windows (e.g., 5 minutes before to 15 minutes after a bad deploy SHA). | `packages/core/src/ops/logs.ts` |
-| **8** | **Monolithic file & missing SSRF protection** | All 6 platform implementations live in one 534-line `logs.ts` file with inconsistent query shapes, no `testConnection` contract, and no blocklist preventing a custom `logUrl` from hitting internal addresses (`127.0.0.1`, `169.254.169.254`). | `packages/core/src/ops/logs.ts` |
+| # | Problem | Status |
+| :--- | :--- | :--- |
+| 1 | Only global server credentials (`GCP_ACCESS_TOKEN`, …), so the product was single-tenant | **Fixed.** Each org adds its own connections (`org_integrations`). |
+| 2 | Short-lived raw GCP access tokens that broke silently after 60 minutes | **Fixed.** Vigil stores the service account key, and `google-auth-library` mints access tokens (cached per key) and renews them. |
+| 3 | Secrets could leak through `ops_services.platform_config` to the browser and the LLM | **Fixed.** Secrets live only in `org_integrations.encrypted_secret`. `ops_services` holds routing fields only, so `GET /api/ops/services` and `lookup_service` return no secrets. |
+| 4 | Credentials duplicated across services | **Fixed.** A service links to one connection (`integration_id`), or uses the org's default connection. |
+| 5 | Cloud Run HTTP errors lost their method, path, status and latency, and there was no region filter | **Fixed.** The message starts with a request summary ("HTTP 502 POST /checkout (1.2s)"), 5xx/4xx raise the level, and region and zone filters exist. |
+| 6 | No safe pattern for generic Linux VPS | **Deferred** with non-GCP platforms (section 8). |
+| 7 | No exact time-window queries | **Fixed.** `GET /api/ops/logs` takes `startTime`/`endTime`, and the `get_logs_by_timestamp` tool exists. |
+| 8 | One monolithic file, with a server-side request forgery risk from custom `logUrl` | **Fixed.** There's one GCP adapter. Custom URLs were removed, so Vigil fetches no customer-supplied URLs. |
 
 ---
 
-## 3. Unified Architecture & Diagrams
+## 3. Current Design
 
-### 3.1 Core Principle: Separate Cloud Connections from Service Targets
+### 3.1 Core principle: separate cloud connections from service targets
 
-Credentials belong to a **Cloud Account Integration** (`org_integrations`), while `ops_services` stores **only non-sensitive routing identifiers** (`projectId`, `serviceName`, `region`, `logGroupName`, `serviceId`) plus a foreign key `integration_id` pointing to `org_integrations`.
+Credentials belong to a **GCP connection** (`org_integrations`). `ops_services` stores **only non-sensitive routing fields** (`projectId`, `serviceName`/`region` or `instanceName`/`zone`), plus an optional foreign key `integration_id`.
 
 ```mermaid
 flowchart LR
-    subgraph ControlPlane["Database Layer (Forced PostgreSQL RLS on org_id)"]
+    subgraph DB["Postgres (forced RLS on org_id)"]
         Org["orgs"]
-        Int["org_integrations<br/>Secret-isolated cloud connections<br/>Never returned decrypted to UI or LLM"]
-        Svc["ops_services<br/>Non-sensitive service catalog<br/>Safe for UI & lookup_service tool"]
-        Buf["ops_service_logs<br/>Rolling push buffer (7-14 days)<br/>For Linux VPS & Log Drains"]
+        Int["org_integrations<br/>GCP connections, key encrypted,<br/>never returned to UI or LLM"]
+        Svc["ops_services<br/>service catalog, no secrets<br/>(safe for UI and lookup_service)"]
         Org --> Int
         Org --> Svc
-        Svc -- "integration_id (FK)" --> Int
-        Svc --> Buf
+        Svc -- "integration_id (nullable FK)" --> Int
     end
 
-    subgraph LogEngine["Unified Log Engine (packages/core/src/ops/logs/)"]
-        Disp["Log Dispatcher<br/>getLiveLogs · getLogsByTimestamp · testConnection<br/>In-memory decrypt + Secret redaction + Untrusted wrap"]
-        GCP["gcp.adapter<br/>Cloud Run + GCP VM"]
-        AWS["aws.adapter<br/>AWS Lambda + AWS EC2"]
-        RV["render.adapter & vercel.adapter<br/>REST Pull APIs"]
-        VPS["vps.adapter<br/>Push Buffer + SSRF-safe custom URL"]
-        Disp --> GCP
-        Disp --> AWS
-        Disp --> RV
-        Disp --> VPS
+    subgraph Logs["packages/core/src/logs"]
+        Q["queryServiceLogs · testServiceConnection · testIntegrationConnection<br/>decrypt key in memory"]
+        A["adapters/gcp-adapter.ts<br/>queryGcpLogs · checkGcpAccess"]
+        Q --> A
     end
 
-    Int --> Disp
-    Svc --> Disp
-    Buf <--> VPS
-    IngestAPI["POST /api/ingest/logs<br/>Hashed X-Vigil-Ingest-Key"] --> Buf
+    Int --> Q
+    Svc --> Q
+    A --> GCL["Cloud Logging entries:list"]
 ```
 
-### 3.2 Entity-Relationship Diagram
+### 3.2 Entity-relationship diagram (as implemented)
 
 ```mermaid
 erDiagram
     ORGS ||--o{ ORG_INTEGRATIONS : owns
     ORGS ||--o{ OPS_SERVICES : owns
-    ORGS ||--o{ OPS_SERVICE_LOGS : owns
-    ORG_INTEGRATIONS ||--o{ OPS_SERVICES : authenticates
-    OPS_SERVICES ||--o{ OPS_SERVICE_LOGS : buffers
+    ORG_INTEGRATIONS ||--o{ OPS_SERVICES : "reads logs for"
     USER ||--o{ ORG_INTEGRATIONS : created_by
 
     ORG_INTEGRATIONS {
         uuid id PK
         uuid org_id FK
-        text provider "gcp | aws | render | vercel | vps"
-        text name "Display name"
-        text auth_method "iam_delegation | sts_assume_role | service_account_json | api_key | ingest_token"
-        jsonb public_config "Non-sensitive metadata (projectId, roleArn, externalId, teamId)"
-        text encrypted_secret "AES-256-GCM ciphertext (nullable for zero-secret IAM)"
-        integer key_version "Master key version for rotation"
+        text provider "gcp"
+        text name "Display name, unique per org"
+        text auth_method "service_account_json"
+        jsonb public_config "projectId, clientEmail"
+        text encrypted_secret "AES-256-GCM iv:authTag:ciphertext"
+        integer key_version "Master key version"
         text status "pending | connected | error"
         timestamptz last_verified_at
         text last_error
@@ -109,221 +94,160 @@ erDiagram
     OPS_SERVICES {
         uuid id PK
         uuid org_id FK
-        uuid integration_id FK "Nullable link to org_integrations"
-        text name
+        uuid integration_id FK "Nullable, set null when the connection is deleted"
+        text name "Unique per org"
         integer tier
+        text owner
+        text slack_channel
         text repo_url
         text github_branch
-        text platform "cloud_run | gcp_vm | aws_lambda | aws_ec2 | render | vercel | vps | custom"
-        text log_url "Optional custom pull URL"
-        jsonb platform_config "Non-sensitive target routing fields only"
-    }
-
-    OPS_SERVICE_LOGS {
-        uuid id PK
-        uuid org_id FK
-        uuid service_id FK
-        timestamptz timestamp
-        text level "debug | info | warn | error | fatal"
-        text message
-        text trace_id
-        jsonb metadata
-        timestamptz ingested_at
+        text platform "cloud_run | gcp_vm"
+        jsonb platform_config "Routing fields only"
     }
 ```
 
-### 3.3 Pull vs. Push Execution Flows
+### 3.3 Query flow
 
 ```mermaid
 sequenceDiagram
-    participant Caller as Evidence Drawer / LangGraph Tool
+    participant Caller as Evidence Drawer / agent tool
     participant API as @vigil/api (GET /api/ops/logs)
-    participant Disp as Unified Log Dispatcher
+    participant Core as queryServiceLogs
     participant DB as Postgres (RLS)
-    participant Cloud as Cloud API (GCP / AWS / Render / Vercel)
+    participant Google as Google OAuth + Cloud Logging
 
     Caller->>API: GET /api/ops/logs?service=checkout-api&startTime=...&endTime=...
-    API->>Disp: getLogsByTimestamp(orgId, params)
-    Disp->>DB: Load ops_services + linked org_integrations (withOrgContext)
-    alt Pull Platform (Cloud Run, GCP VM, Lambda, EC2, Render, Vercel)
-        Disp->>Disp: Resolve auth (IAM Delegation / STS AssumeRole / Decrypt AES-256-GCM in memory)
-        Disp->>Cloud: Query provider log API with exact timestamp & severity filters
-        Cloud-->>Disp: Raw log entries
-    else Push Platform (Linux VPS / Log Drain)
-        Disp->>DB: Query ops_service_logs WHERE service_id = ... AND timestamp BETWEEN ...
-        DB-->>Disp: Buffered log rows
-    end
-    Disp->>Disp: Normalize to LogEntry + Redact tokens/PII + Cap length
-    Disp-->>API: Normalized LogEntry[]
-    API-->>Caller: JSON response (wrapped as UNTRUSTED if caller is LangGraph)
+    API->>Core: queryServiceLogs({ orgId, service, start, end, level, keyword, limit })
+    Core->>DB: service by exact name, then its connection or the org default (withOrgContext)
+    Core->>Core: parseGcpTarget, decrypt key in memory
+    Core->>Google: access token (cached per key, logging.read scope)
+    Core->>Google: entries:list (resource, time window, severity, keyword)
+    Google-->>Core: entries
+    Core->>Core: normalize to LogEntry
+    Core-->>API: LogEntry[] (newest first)
+    API-->>Caller: { logs } (the agent's tools wrap them as untrusted)
 ```
 
 ---
 
-## 4. Consistent Database Schema Specification
+## 4. Database Schema (as implemented)
 
-All new tables live in a dedicated schema file **`packages/core/src/db/integrations-schema.ts`** (re-exported from `packages/core/src/db/schema.ts`, mirroring `auth-schema.ts` and `chat-schema.ts`). Every table enforces `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` scoped to `org_id`.
+The tables are defined in `packages/core/src/db/schema/integrations.ts` and `packages/core/src/db/schema/services.ts`.
 
 ### 4.1 `org_integrations`
+- Columns as in the diagram above.
+- `provider`, `auth_method` and `status` are `text` columns, checked by TypeScript enums. Adding a value (for example `gcp_impersonation` in Spec 13) needs no migration.
+- **Indexes:** `org_integrations_org_provider_idx` on `(org_id, provider)`, and a unique `org_integrations_org_name_uq` on `(org_id, name)`.
+- **RLS:** enabled and forced, with the policy `org_isolation` (migration 0004).
 
-| Column | Type | Nullable | Description |
-| :--- | :--- | :--- | :--- |
-| **`id`** | `uuid` PK | No | Primary identifier |
-| **`org_id`** | `uuid` FK → `orgs.id` (cascade) | No | Tenant isolation key (Forced RLS) |
-| **`provider`** | `enum` (`gcp`, `aws`, `render`, `vercel`, `vps`) | No | Cloud provider family |
-| **`name`** | `text` | No | Operator-chosen label (e.g., `"GCP Prod"`, `"AWS EU-West"`) |
-| **`auth_method`** | `enum` (`iam_delegation`, `sts_assume_role`, `service_account_json`, `api_key`, `ingest_token`) | No | Strategy used by the adapter to authenticate |
-| **`public_config`** | `jsonb` | No | Safe, displayable configuration (e.g., `projectId`, `roleArn`, `externalId`, `region`, `ownerId`, `teamId`, `tokenPrefix`) |
-| **`encrypted_secret`** | `text` | Yes | AES-256-GCM payload (`iv:authTag:ciphertext`) for stored secrets, or SHA-256 hash for `ingest_token`. **`NULL` for GCP Cross-Project IAM and AWS STS `AssumeRole`.** |
-| **`key_version`** | `integer` | No (default `1`) | Tracks which `CREDENTIALS_ENCRYPTION_KEY` encrypted the row |
-| **`status`** | `enum` (`pending`, `connected`, `error`) | No (default `pending`) | Updated on creation and on every `testConnection` / runtime auth error |
-| **`last_verified_at`** | `timestamptz` | Yes | Last successful connectivity check |
-| **`last_error`** | `text` | Yes | Safe, non-sensitive error message (e.g., `"Permission denied: grant roles/logging.viewer"`) |
-| **`created_by`** | `uuid` FK → `user.id` (set null) | Yes | Audit owner |
-| **`created_at` / `updated_at`** | `timestamptz` | No | Standard timestamps |
+### 4.2 `ops_services`
+- `integration_id` is a nullable foreign key to `org_integrations`, set to null when the connection is deleted. The service then uses the org's default connection: the connected one first, then the newest.
+- `platform` is `cloud_run` or `gcp_vm`. `platform_config` is a typed union per platform:
 
-**Indexes:**
-- `org_integrations_org_provider_idx` on `(org_id, provider)`
-- Unique index `org_integrations_org_name_uq` on `(org_id, name)`
-
-### 4.2 `ops_services` Updates (Backwards-Compatible)
-
-- Add nullable **`integration_id`** (`uuid` FK → `org_integrations.id`, `onDelete: "set null"`).
-- Extend `DEPLOYMENT_PLATFORMS` to: `cloud_run`, `gcp_vm`, `aws_lambda`, `aws_ec2`, `render`, `vercel`, `vps`, `custom`.
-- Non-sensitive `platform_config` contract per platform:
-
-| Platform | Required / Optional Fields in `ops_services.platform_config` |
+| Platform | Fields in `platform_config` |
 | :--- | :--- |
-| **`cloud_run`** | `projectId`, `serviceName`, `region` (optional, maps to `resource.labels.location`) |
-| **`gcp_vm`** | `projectId`, `instanceName` (or `instanceId`), `zone`, `logName` (optional filter) |
-| **`aws_lambda`** | `region`, `functionName`, `logGroupName` (defaults to `/aws/lambda/<functionName>`) |
-| **`aws_ec2`** | `region`, `logGroupName`, `instanceId` (optional log stream filter) |
-| **`render`** | `serviceId`, `ownerId` (optional) |
-| **`vercel`** | `projectId`, `teamId` (optional), `deploymentId` (optional) |
-| **`vps`** | `hostname`, `unitName` (optional systemd/container tag) |
-| **`custom`** | `logUrl` (validated against SSRF blocklist) |
+| **`cloud_run`** | `projectId`, `serviceName`, `region` (optional) |
+| **`gcp_vm`** | `projectId`, `instanceName`, `zone` (optional) |
 
-### 4.3 `ops_service_logs` (Push Ingestion Buffer)
+- `parseGcpTarget` validates these fields on save and before every read. It trims values, and turns an empty region or zone into "not set".
+- **RLS:** enabled and forced (migration 0001).
+- `log_url` was dropped in migration 0006.
 
-| Column | Type | Nullable | Description |
+### 4.3 `ops_service_logs`
+Dropped in migration 0006. It was the push buffer for VPS log shippers, and comes back only with VPS support (section 8). Spec 14's push path doesn't store logs; it only counts recent error lines in Redis.
+
+---
+
+## 5. Authentication & Security (as implemented)
+
+| Provider | Auth method | How it works | Secret stored? |
 | :--- | :--- | :--- | :--- |
-| **`id`** | `uuid` PK | No | Log entry ID |
-| **`org_id`** | `uuid` FK → `orgs.id` (cascade) | No | Forced RLS tenant key |
-| **`service_id`** | `uuid` FK → `ops_services.id` (cascade) | No | Target service in `ops_services` |
-| **`timestamp`** | `timestamptz` | No | Event timestamp emitted by the host/app |
-| **`level`** | `enum` (`debug`, `info`, `warn`, `error`, `fatal`) | No | Normalized severity |
-| **`message`** | `text` | No | Redacted log message (capped at 4,000 chars) |
-| **`trace_id`** | `text` | Yes | Optional distributed trace or request ID |
-| **`metadata`** | `jsonb` | Yes | Optional structured fields (`host`, `unit`, `statusCode`, `latencyMs`) |
-| **`ingested_at`** | `timestamptz` | No | Server receipt time (used by retention cleanup job) |
+| **GCP** | `service_account_json` | The customer creates a key for a service account with **Logs Viewer** (`roles/logging.viewer`) on their project, and pastes it into Vigil. Vigil:<br/>1. validates it (`parseServiceAccountKey`)<br/>2. encrypts it (AES-256-GCM, with `CREDENTIALS_ENCRYPTION_KEY`, and stores the key version)<br/>3. tests it (`checkGcpAccess` reads one log from the last hour) | Yes, encrypted. Spec 13's keyless impersonation stores none. |
 
-**Indexes:**
-- `ops_service_logs_org_svc_time_idx` on `(org_id, service_id, timestamp DESC)`
-- `ops_service_logs_ingested_idx` on `(ingested_at)` for fast daily retention pruning (delete rows older than 14 days).
+### Guardrails
+
+| # | Guardrail | Status |
+| :--- | :--- | :--- |
+| 1 | **Master key separation.** `CREDENTIALS_ENCRYPTION_KEY` (32 bytes, hex or base64) lives only in the environment or a secret manager, never in Postgres. A missing or invalid key throws a clear configuration error and never falls back to plain text. | In place |
+| 2 | **Write-only secrets API.** `GET /api/ops/integrations` returns `toPublicIntegration`: `id`, `provider`, `name`, `authMethod`, `publicConfig`, `status`, `lastVerifiedAt`, `lastError` and timestamps. It never returns `encrypted_secret`. | In place |
+| 3 | **Role checks.** Only `admin` and `lead` can create or delete connections. `responder` can also re-test them. Everyone can view their status and read logs. | In place |
+| 4 | **Keeping secrets out of the LLM.** `lookup_service` reads only `ops_services`, which holds no secrets. Log tools wrap lines as untrusted. | In place. Redaction and length caps are still missing ([Spec 03, section 8](./03-live-logs-and-platform-adapters.md)). |
+| 5 | **Cross-tenant safety.** A service can only link to a connection in its own org (`upsertOpsService` checks this). Spec 13 explains why a single shared Vigil identity must never be used for keyless access. | In place |
 
 ---
 
-## 5. Multi-Tenant Authentication & Security Matrix
-
-Every provider defaults to **least-privilege, zero-stored-secret delegation** wherever the cloud vendor supports it, falling back to **AES-256-GCM encrypted credentials** only when required:
-
-| Provider | Platforms | Primary Auth (Recommended) | Fallback Auth | Secret Stored in DB? |
-| :--- | :--- | :--- | :--- | :--- |
-| **GCP** | `cloud_run`, `gcp_vm` | **Cross-Project IAM (`iam_delegation`):** User grants Vigil's single Service Account **`roles/logging.viewer`** (read-only) on their GCP project via a 1-line `gcloud` command shown in the UI. | Encrypted read-only Service Account JSON (`service_account_json`) | **No** for IAM delegation; AES-256-GCM if JSON uploaded |
-| **AWS** | `aws_lambda`, `aws_ec2` | **Cross-Account IAM Role (`sts_assume_role`):** User creates a read-only IAM Role (`logs:FilterLogEvents`, `logs:DescribeLogStreams`) trusting Vigil's AWS account + a unique per-org `ExternalId`. AWS STS issues 15-minute temporary credentials on demand. | Encrypted read-only IAM Access Key (`api_key`) | **No** for STS `AssumeRole` (only Role ARN + ExternalId) |
-| **Render** | `render` | **API Key (`api_key`):** Read-only Render API key stored encrypted. | Push Log Stream → `POST /api/ingest/logs` | AES-256-GCM ciphertext |
-| **Vercel** | `vercel` | **Bearer Token (`api_key`):** Scoped Vercel token stored encrypted. | Vercel Log Drain → `POST /api/ingest/logs` | AES-256-GCM ciphertext (or SHA-256 hash for drain) |
-| **Linux VPS** | `vps`, `custom` | **Ingest Token (`ingest_token`):** Per-org push token generated once, stored as **SHA-256 hash**, used by Fluent Bit / Vector / `journald` forwarder to push to `POST /api/ingest/logs`. | SSRF-validated custom `logUrl` + optional encrypted Bearer header | **Hashed only** (never recoverable) |
-
-### Mandatory Security Guardrails
-1. **Master Key Separation:** `CREDENTIALS_ENCRYPTION_KEY` (32-byte base64/hex) lives only in environment variables / secret manager — never in Postgres.
-2. **Write-Only Secrets API:** `GET /api/ops/integrations` returns `id`, `provider`, `name`, `authMethod`, `publicConfig`, `status`, `lastVerifiedAt`, and `lastError` — **never** `encrypted_secret` or decrypted credentials.
-3. **RBAC:** Only `admin` and `lead` roles may create, rotate, or delete `org_integrations`. `viewer` and `responder` roles can view masked integration status and query logs.
-4. **LLM Prompt Isolation:** `lookup_service` reads only `ops_services` (which holds zero secrets). All log lines passed to LangGraph tools are redacted for bearer tokens/API keys/PII, length-capped, and wrapped inside the untrusted-data envelope ([Spec 07](./07-security-and-threat-model.md)).
-5. **SSRF Protection:** Any custom `logUrl` resolves DNS and rejects loopback (`127.0.0.0/8`, `::1`), RFC-1918 private networks (`10/8`, `172.16/12`, `192.168/16`), and cloud metadata IPs (`169.254.169.254`).
-
----
-
-## 6. Unified Log Adapter Contract (`packages/core/src/ops/logs/`)
-
-Refactor the monolithic `packages/core/src/ops/logs.ts` into a modular adapter directory where every provider implements one uniform contract:
+## 6. Module Layout (as implemented)
 
 | Module | Responsibility |
 | :--- | :--- |
-| **`packages/core/src/security/crypto.ts`** | AES-256-GCM `encryptSecret` / `decryptSecret` + SHA-256 `hashIngestToken` + secret redaction utility for log messages. |
-| **`packages/core/src/ops/logs/types.ts`** | Normalized `LogEntry`, `LiveLogsQuery`, `TimestampLogsQuery`, `TestConnectionResult`, and the `LogProviderAdapter` interface (`getLiveLogs`, `getLogsByTimestamp`, `testConnection`). |
-| **`packages/core/src/ops/logs/adapters/gcp.adapter.ts`** | Uses `google-auth-library` (supporting Vigil's ADC/SA for `iam_delegation` and decrypted per-org SA JSON). Handles both `cloud_run` (`cloud_run_revision`) and `gcp_vm` (`gce_instance`), parses `httpRequest` (method, URL, status, latency), and filters by `region`/`zone`, `severity`, `keyword`, and exact `[startTime, endTime]`. |
-| **`packages/core/src/ops/logs/adapters/aws.adapter.ts`** | Uses `@aws-sdk/client-sts` (`AssumeRole` with `ExternalId`) + `@aws-sdk/client-cloudwatch-logs` (`FilterLogEvents`). Handles both `aws_lambda` and `aws_ec2` over live and timestamp windows. |
-| **`packages/core/src/ops/logs/adapters/render.adapter.ts`** | Queries Render Logs REST API with exact `startTime` / `endTime`, severity, and text filters. |
-| **`packages/core/src/ops/logs/adapters/vercel.adapter.ts`** | Queries Vercel Deployment Events / Runtime Logs API with `since` / `until` timestamps. |
-| **`packages/core/src/ops/logs/adapters/vps.adapter.ts`** | Queries `ops_service_logs` (push buffer) for `vps` services, or fetches SSRF-validated `custom` `logUrl`. |
-| **`packages/core/src/ops/logs/index.ts`** | Single public API exporting `getLiveLogs`, `getLogsByTimestamp`, `testServiceLogsConnection`, and `ingestServiceLogs` (plus backwards-compatible aliases `fetchLogs` / `fetchLiveLogs` for existing LangGraph tools). |
+| `packages/core/src/security/crypto.ts` | `encryptSecret` and `decryptSecret` (AES-256-GCM, versioned master key). |
+| `packages/core/src/integrations/queries.ts` | `createOrgIntegration` (validate and encrypt), `listOrgIntegrations` (public view), `getOrgIntegrationWithSecret` and `findDefaultOrgIntegration` (internal only), `updateOrgIntegrationStatus`, `deleteOrgIntegration` and `decryptIntegrationSecret`. |
+| `packages/core/src/logs/types.ts` | `LogEntry`, `LogLevel`, `LogQuery` and `ConnectionTestResult`. |
+| `packages/core/src/logs/adapters/gcp-adapter.ts` | `queryGcpLogs`, `checkGcpAccess`, `parseServiceAccountKey` and `parseGcpTarget`. Filter building, token caching and normalization are private helpers. |
+| `packages/core/src/logs/index.ts` | `queryServiceLogs`, `testServiceConnection` and `testIntegrationConnection`. |
+| `apps/api/src/controllers/ops.controller.ts` | Service, log, connection and deploy endpoints. |
+| `packages/graphs/src/tools.ts` | `fetch_live_logs`, `fetch_logs` and `get_logs_by_timestamp`. |
+| `apps/web/components/ops/IntegrationsSettingsPanel.tsx` | Settings → Integrations: add, test and delete GCP connections. |
+| `apps/web/components/ops/ServicePlatformModal.tsx`, `apps/web/components/chat/EvidenceDrawer.tsx` | Service setup with **Test connection**, and the Logs tab ([Spec 03](./03-live-logs-and-platform-adapters.md)). |
 
 ---
 
-## 7. Phased Rollout Plan
+## 7. API (as implemented)
 
-```mermaid
-flowchart LR
-    P1["Phase 1<br/>Schema + Crypto +<br/>GCP Cloud Run & VM"] --> P2["Phase 2<br/>Integrations API +<br/>Logs API + UI Wiring"]
-    P2 --> P3["Phase 3<br/>AWS Lambda & EC2 +<br/>Render + Vercel Adapters"]
-    P3 --> P4["Phase 4<br/>Linux VPS Push Ingest +<br/>Retention Worker + Tests"]
-```
-
-### Phase 1: Foundation + Google Cloud Run & GCP VM *(Start Here)*
-- **Database:** Create `packages/core/src/db/integrations-schema.ts` (`org_integrations`, `ops_service_logs`) and add `integrationId` + `gcp_vm`/`vps` enum values to `ops_services` (user generates & applies migration with Forced RLS).
-- **Security:** Implement `packages/core/src/security/crypto.ts` (AES-256-GCM encryption + log secret redaction).
-- **Adapter Framework + GCP:** Split `packages/core/src/ops/logs/` into the modular adapter interface and implement `gcp.adapter.ts` using `google-auth-library` with full `getLiveLogs`, `getLogsByTimestamp`, `testConnection`, `region` filtering, and `httpRequest` 5xx formatting.
-- **Outcome:** Immediately verify live logs and timestamp-range logs against your deployed Google Cloud Run apps (and any GCP Compute Engine VM with Ops Agent).
-
-### Phase 2: Backend API, LangGraph Tools & Frontend Wiring
-- **API Endpoints (`apps/api`):**
-  - `GET /api/ops/integrations` — List org integrations (masked metadata only).
-  - `POST /api/ops/integrations` — Create integration (`admin`/`lead`), encrypt secret if present, verify immediately.
-  - `POST /api/ops/integrations/:id/test` — Re-verify connectivity and update `status` / `last_verified_at`.
-  - `DELETE /api/ops/integrations/:id` — Revoke and delete integration.
-  - `GET /api/ops/logs` — Supports both live mode (`?service=X&live=true&lines=30`) and timestamp range (`?service=X&startTime=...&endTime=...&level=error&keyword=...`).
-  - `POST /api/ops/services/test-logs` — Real connectivity check for the Add Service modal.
-- **LangGraph (`packages/graphs/src/tools.ts`):** Add `get_logs_by_timestamp` tool alongside `fetch_live_logs` and wrap all returned log lines in the untrusted-data envelope.
-- **Frontend (`apps/web`):**
-  - Add an **Integrations** tab in `SettingsView.tsx` where admins connect cloud accounts (including the copy-paste 1-line `gcloud` IAM grant for GCP).
-  - Update `ServicePlatformModal.tsx` to select a connected `integrationId`, choose platform (`Cloud Run`, `GCP VM`, `Lambda`, `EC2`, `Render`, `Vercel`, `VPS`), and run real **Test connection**.
-  - Wire `VigilCopilotChat.tsx` + `EvidenceDrawer.tsx` (**Logs** tab) with live polling and timestamp-range filtering.
-
-### Phase 3: AWS (Lambda & EC2), Render & Vercel Adapters
-- Implement `aws.adapter.ts` with `@aws-sdk/client-sts` (`AssumeRole` + `ExternalId`) and `@aws-sdk/client-cloudwatch-logs` (`FilterLogEvents`), plus copy-paste IAM Trust Policy instructions in the UI.
-- Migrate `render.adapter.ts` and `vercel.adapter.ts` to read decrypted credentials from `org_integrations` instead of global `.env` variables, with full `startTime`/`endTime` support.
-
-### Phase 4: Generic Linux VPS Push Ingestion, Retention & Verification
-- Implement `POST /api/ingest/logs` (batch JSON log ingestion authenticated by SHA-256 hashed `X-Vigil-Ingest-Key`, rate-limited per org).
-- Implement `vps.adapter.ts` querying `ops_service_logs` and SSRF-guarded `custom` `logUrl`.
-- Add a BullMQ repeatable cleanup job in `@vigil/worker` pruning `ops_service_logs` older than 14 days.
-- Add automated unit and integration tests for AES-256-GCM round-trips, RLS isolation on `org_integrations`/`ops_service_logs`, SSRF blocking, secret redaction, and `gcp.adapter` `httpRequest` parsing.
+| Method & path | Role | Behavior |
+| :--- | :--- | :--- |
+| `GET /api/ops/integrations` | `viewer+` | The org's connections, as the public view only. |
+| `POST /api/ops/integrations` | `admin`, `lead` | Body: `{ name, projectId, serviceAccountKey }`. Validates, encrypts, saves, then tests right away. Returns `{ integration, testResult }` with `201`. |
+| `POST /api/ops/integrations/:id/test` | `admin`, `lead`, `responder` | Re-checks access and updates `status`, `last_verified_at` and `last_error`. |
+| `DELETE /api/ops/integrations/:id` | `admin`, `lead` | Deletes the connection. Services that used it fall back to the org's default connection. |
+| `GET /api/ops/services`, `POST /api/ops/services`, `DELETE /api/ops/services/:id` | `viewer+` / `responder+` / `admin`, `lead` | The service catalog. Saving validates the GCP target and the connection's org. |
+| `GET /api/ops/logs`, `POST /api/ops/services/test-logs` | `viewer+` / `responder+` | See [Spec 03](./03-live-logs-and-platform-adapters.md). |
 
 ---
 
-## 8. Non-Goals
-- Acting as a long-term petabyte log warehouse (pull providers query logs on demand; `ops_service_logs` is strictly a short-term rolling buffer for VPS/drains).
-- SSH-based log tailing or storing customer SSH private keys.
-- Ingesting Prometheus metrics or OpenTelemetry trace spans (logs only in this spec).
+## 8. Deferred Scope (future)
 
-## 9. Failure Cases
+This was planned and built once, then deliberately cut. Keep it as the reference for when non-GCP platforms come back:
 
-| Failure | Expected Behavior |
+| Platform | Planned approach |
 | :--- | :--- |
-| Cloud credentials revoked or IAM role removed | Adapter returns structured `auth_error`; `org_integrations.status` updates to `"error"` with `last_error` populated; UI prompts admin to reconnect/re-grant. |
-| `CREDENTIALS_ENCRYPTION_KEY` missing when saving/reading an encrypted integration | Fails fast with a clear server configuration error; never writes plaintext secrets to Postgres. |
-| Provider API times out (> 8 seconds) | Request aborts cleanly and returns a timeout message so the Evidence Drawer and LangGraph agent never hang. |
-| `custom` `logUrl` targets localhost or cloud metadata IP (`169.254.169.254`) | Rejected immediately at validation and request time with `400 Bad Request`. |
-| Unauthenticated or invalid `X-Vigil-Ingest-Key` on `POST /api/ingest/logs` | Rejected with `401 Unauthorized`; nothing written to `ops_service_logs`. |
-| VPS log shipper floods `POST /api/ingest/logs` | Per-org rate limiter returns `429 Too Many Requests` and caps batch size (max 500 lines/request). |
+| AWS Lambda and EC2 | A cross-account IAM role with a per-org `ExternalId`: STS `AssumeRole` issues 15-minute credentials, and CloudWatch Logs `FilterLogEvents` reads the logs. No stored secret. |
+| Render | A read-only API key stored encrypted, or Render log streams pushed to Vigil. |
+| Vercel | A scoped token stored encrypted, or a Vercel log drain pushed to Vigil. |
+| Linux VPS | A per-org ingest token (stored as a hash) used by Fluent Bit, Vector or a journald forwarder to push logs to `POST /api/ingest/logs`, into a 14-day rolling buffer (`ops_service_logs`), with a retention job in the worker. |
 
-## 10. Acceptance Criteria
-- [ ] `org_integrations` and `ops_service_logs` tables exist with Forced PostgreSQL RLS on `org_id`, and `ops_services` links via `integration_id` with zero secrets stored in `ops_services`.
-- [ ] `encryptSecret` / `decryptSecret` uses AES-256-GCM, and `GET /api/ops/integrations` never returns raw secrets (verified by test).
-- [ ] `getLiveLogs` and `getLogsByTimestamp` return real stdout/stderr AND formatted `httpRequest` (5xx) entries from a live Google Cloud Run service via `gcp.adapter.ts`.
-- [ ] `GET /api/ops/logs` supports both live tail (`live=true`) and explicit `startTime`/`endTime` queries, and renders inside the Evidence Drawer **Logs** tab.
-- [ ] `POST /api/ops/services/test-logs` performs a real backend connectivity check in `ServicePlatformModal.tsx`.
-- [ ] `aws.adapter.ts` queries both Lambda and EC2 CloudWatch log groups via STS `AssumeRole` with `ExternalId`.
-- [ ] `render.adapter.ts`, `vercel.adapter.ts`, and `vps.adapter.ts` (`POST /api/ingest/logs`) all satisfy the same `LogProviderAdapter` interface.
-- [ ] Log entries returned to LangGraph tools are redacted for secrets, length-capped, and wrapped as untrusted data.
+**How to add one back:**
+- Add the provider and platform values to `INTEGRATION_PROVIDERS` and `DEPLOYMENT_PLATFORMS`.
+- Write a new adapter file next to `gcp-adapter.ts`, with its **own narrow target type**, not a shared catch-all options object.
+- Dispatch on the platform in `queryServiceLogs`.
+- For push-based platforms, reuse the pattern from Spec 14 Phase 2: a hashed per-connection token, a fast-replying ingest endpoint, and a worker job.
+
+## 9. Non-Goals
+- Acting as a long-term log store. Vigil reads Cloud Logging when needed.
+- SSH-based log tailing, or storing customer SSH private keys.
+- Metrics or traces (logs only).
+
+## 10. Failure Cases (as implemented)
+
+| Failure | Behavior |
+| :--- | :--- |
+| The pasted key isn't valid JSON, or isn't a service account key | `400`: "The service account key isn't valid JSON. Paste the whole key file." or "Expected a service account key: JSON with "type": "service_account", "client_email" and "private_key"." |
+| Google rejects the key (for example, it was deleted in Google Cloud) | The error says "Google rejected the service account key: …". The connection's **Test** sets its status to `error`. |
+| The service account lacks Logs Viewer | Cloud Logging returns `403`. The message adds: "Make sure the service account has the Logs Viewer role (roles/logging.viewer) on project …". The test result and `last_error` show it, and the agent sees "Tool fetch_logs failed: …" and continues with other evidence. |
+| `CREDENTIALS_ENCRYPTION_KEY` is missing or invalid | Saving or reading a connection fails with "Server configuration error: CREDENTIALS_ENCRYPTION_KEY is required…". Nothing is stored in plain text. |
+| Cloud Logging takes longer than 8 seconds | The request is aborted, and the error is returned so callers never hang. |
+| The org has no connection | `400`: "No GCP connection found. Add a service account key in Settings → Integrations." |
+| The connection has no stored key | `400`: "GCP connection "x" has no service account key. Delete it and add it again with a JSON key." |
+| A connection is deleted while services use it | Those services fall back to the org's default connection. |
+
+## 11. Acceptance Criteria
+- [x] `org_integrations` exists with forced RLS, `ops_services` links to it through `integration_id`, and `ops_services` stores no secrets.
+- [x] `encryptSecret`/`decryptSecret` use AES-256-GCM, and `GET /api/ops/integrations` never returns `encrypted_secret`.
+- [x] Live and time-window reads return real lines from Cloud Run (including formatted HTTP request entries) and GCP VMs through `gcp-adapter.ts`.
+- [x] `GET /api/ops/logs` supports both a live tail and explicit `startTime`/`endTime` queries, shown in the Evidence Drawer's **Logs** tab.
+- [x] `POST /api/ops/services/test-logs` performs a real check from `ServicePlatformModal.tsx`.
+- [x] Admins and leads can add, test and delete GCP connections in Settings → Integrations.
+- [ ] Log entries returned to the agent and the browser are redacted for secrets and length-capped (the untrusted wrapper is done).
+- [ ] Automated tests cover the crypto round trip, RLS isolation on `org_integrations`, the integrations API never returning secrets, and the adapter's filter escaping and HTTP request parsing ([Spec 10](./10-local-dev-testing-and-ci.md)).
+
+*Deferred criteria (AWS, Render, Vercel and VPS adapters, and the push ingest endpoint) move to section 8.*
