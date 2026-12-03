@@ -63,6 +63,8 @@ export interface ServiceRow {
   integrationId: string | null;
   /** Null for services saved before logs were set up. */
   platformConfig: PlatformConfig | null;
+  /** Vigil watches its logs and opens incidents automatically. */
+  monitoringEnabled: boolean;
 }
 
 export interface DeployRow {

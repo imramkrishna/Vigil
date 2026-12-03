@@ -16,6 +16,7 @@ import {
   upsertOpsService,
   type LogLevel,
 } from "@vigil/core";
+import { syncMonitoring } from "@vigil/worker/queue";
 
 /** 400 for bad input, 500 for anything else. */
 function sendError(res: Response, error: unknown, fallback: string) {
@@ -48,6 +49,7 @@ export async function upsertServiceController(req: Request, res: Response) {
       githubBranch?: string;
       platform?: string;
       platformConfig?: Record<string, unknown>;
+      monitoringEnabled?: boolean;
     };
     if (!body.name?.trim()) {
       throw new InvalidInputError("Service name is required.");
@@ -63,7 +65,9 @@ export async function upsertServiceController(req: Request, res: Response) {
       repoUrl: body.repoUrl,
       githubBranch: body.githubBranch,
       platformConfig: parseGcpTarget(body.platform, body.platformConfig),
+      monitoringEnabled: body.monitoringEnabled === true,
     });
+    await syncMonitoring(orgId);
     res.status(201).json({ service });
   } catch (error) {
     sendError(res, error, "Failed to save service");
@@ -84,6 +88,7 @@ export async function deleteServiceController(req: Request, res: Response) {
       res.status(404).json({ error: "Service not found." });
       return;
     }
+    await syncMonitoring(orgId); // it may have been the org's last monitored service
     res.json({ deleted: true, id });
   } catch (error) {
     sendError(res, error, "Failed to delete service");

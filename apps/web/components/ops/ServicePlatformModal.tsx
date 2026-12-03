@@ -113,6 +113,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   );
   const [integrationId, setIntegrationId] = useState(service?.integrationId ?? "");
   const [config, setConfig] = useState(() => toConfigFields(saved));
+  const [monitoringEnabled, setMonitoringEnabled] = useState(service?.monitoringEnabled ?? false);
   const [integrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -179,6 +180,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
         githubBranch,
         platform,
         platformConfig: platformConfig(),
+        monitoringEnabled,
       });
       onClose();
     } catch (err) {
@@ -361,6 +363,24 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
               <Notice tone={testResult.ok ? "success" : "error"}>{testResult.message}</Notice>
             )}
           </div>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line p-3.5">
+            <input
+              type="checkbox"
+              checked={monitoringEnabled}
+              onChange={(e) => setMonitoringEnabled(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-accent"
+            />
+            <span>
+              <span className="block text-[13px] font-medium text-fg">
+                Watch logs and open incidents automatically
+              </span>
+              <span className="mt-0.5 block text-[12.5px] leading-relaxed text-subtle">
+                Vigil checks this service&apos;s errors every 20 seconds. It opens an incident on a crash,
+                or on 10 or more errors within 5 minutes.
+              </span>
+            </span>
+          </label>
         </section>
 
         {/* Ownership (optional) */}

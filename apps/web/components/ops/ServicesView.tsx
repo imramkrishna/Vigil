@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  Activity,
   Cloud,
   GitBranch,
   Hash,
@@ -88,6 +89,11 @@ function ServiceItem({ service, onEdit, onDelete }: ServiceItemProps) {
           <Badge tone={service.tier === 1 ? "accent" : "neutral"}>
             {service.tier === 1 ? "Tier 1 · Critical" : `Tier ${service.tier}`}
           </Badge>
+          {service.monitoringEnabled && (
+            <Badge tone="success" icon={Activity}>
+              Watching logs
+            </Badge>
+          )}
         </div>
 
         {runtime ? (

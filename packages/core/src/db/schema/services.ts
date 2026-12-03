@@ -1,4 +1,5 @@
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -47,6 +48,8 @@ export const opsServices = pgTable(
     githubBranch: text("github_branch").default("main"),
     platform: text("platform", { enum: DEPLOYMENT_PLATFORMS }),
     platformConfig: jsonb("platform_config").$type<PlatformConfig>(),
+    /** Watch this service's logs and open incidents automatically (Spec 14). */
+    monitoringEnabled: boolean("monitoring_enabled").notNull().default(false),
   },
   (t) => [
     uniqueIndex("ops_services_org_name_uq").on(t.orgId, t.name),

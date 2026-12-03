@@ -78,4 +78,5 @@ export interface ServiceRegistrationPayload {
   githubBranch: string;
   platform: DeploymentPlatform;
   platformConfig: Record<string, string>;
+  monitoringEnabled: boolean;
 }

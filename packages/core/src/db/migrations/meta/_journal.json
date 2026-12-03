@@ -57,6 +57,13 @@
       "when": 1796127366221,
       "tag": "0007_incident_service_link",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796317533930,
+      "tag": "0008_ops_service_monitoring",
+      "breakpoints": true
     }
   ]
 }

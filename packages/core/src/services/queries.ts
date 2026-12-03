@@ -1,10 +1,12 @@
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
 import {
   account,
+  db,
   members,
   opsDeploys,
   opsServices,
   orgIntegrations,
+  orgs,
   withOrgContext,
   type PlatformConfig,
 } from "../db";
@@ -110,6 +112,22 @@ export async function listOpsServices(orgId: string) {
   });
 }
 
+/** The org's services with log monitoring turned on (Spec 14). */
+export async function listMonitoredServices(orgId: string) {
+  return withOrgContext(orgId, async (tx) => {
+    return tx
+      .select()
+      .from(opsServices)
+      .where(and(eq(opsServices.orgId, orgId), eq(opsServices.monitoringEnabled, true)));
+  });
+}
+
+/** Every org's ID. `orgs` has no row-level security, so this needs no org context. */
+export async function listOrgIds(): Promise<string[]> {
+  const rows = await db.select({ id: orgs.id }).from(orgs);
+  return rows.map((row) => row.id);
+}
+
 export async function upsertOpsService(params: {
   orgId: string;
   integrationId: string | null;
@@ -120,6 +138,7 @@ export async function upsertOpsService(params: {
   repoUrl?: string;
   githubBranch?: string;
   platformConfig: PlatformConfig;
+  monitoringEnabled?: boolean;
 }) {
   return withOrgContext(params.orgId, async (tx) => {
     if (params.integrationId) {
@@ -139,6 +158,19 @@ export async function upsertOpsService(params: {
           "Invalid integrationId: integration not found in this organization."
         );
       }
+    } else if (params.monitoringEnabled) {
+      // Monitoring needs a GCP connection to read logs; with none picked, the org's default is used.
+      const [anyConnection] = await tx
+        .select({ id: orgIntegrations.id })
+        .from(orgIntegrations)
+        .where(eq(orgIntegrations.orgId, params.orgId))
+        .limit(1);
+
+      if (!anyConnection) {
+        throw new InvalidInputError(
+          "Add a GCP connection in Settings before turning on log monitoring."
+        );
+      }
     }
 
     const fields = {
@@ -150,6 +182,7 @@ export async function upsertOpsService(params: {
       githubBranch: params.githubBranch ?? "main",
       platform: params.platformConfig.platform,
       platformConfig: params.platformConfig,
+      monitoringEnabled: params.monitoringEnabled ?? false,
     };
 
     const [row] = await tx
