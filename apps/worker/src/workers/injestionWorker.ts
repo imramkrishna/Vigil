@@ -48,4 +48,4 @@ injestionWorker.on("failed", async (job, err) => {
   }
 });
 
-console.log("👷 Worker is running and waiting for jobs.");
+console.log("👷 Injestion Worker is running and waiting for jobs.");

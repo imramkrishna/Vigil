@@ -15,3 +15,6 @@ monitorWorker.on("failed", (job, err) => {
     err.message,
   );
 });
+
+console.log("👷 Monitor Worker is running and waiting for jobs.");
+

@@ -21,3 +21,24 @@ export const injestionQueue = new Queue<IngestionJobData>(INJESTION_QUEUE, {
 export const monitorQueue = new Queue<MonitorJobData>(MONITOR_QUEUE, {
   connection: redisConnection,
 });
+
+
+
+
+
+/** Adds a monitor-logs job for this org every 20 seconds. Safe to call again: it updates, never duplicates. */
+export function startMonitoring(orgId: string) {
+  return monitorQueue.upsertJobScheduler(
+    `monitor:${orgId}`,                 // one schedule per org
+    { every: 20_000 },                  // ← the 20 seconds
+    {
+      name: "monitor-org",
+      data: { orgId },                  // becomes job.data.orgId in monitorWorker
+      opts: { removeOnComplete: 100, removeOnFail: 500 },
+    }
+  );
+}
+
+export function stopMonitoring(orgId: string) {
+  return monitorQueue.removeJobScheduler(`monitor:${orgId}`);
+}
