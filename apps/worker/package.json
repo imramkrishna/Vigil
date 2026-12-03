@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "exports": {
     ".": "./src/index.ts",
-    "./queue": "./src/queue.ts"
+    "./queue": "./src/queues/index.ts"
   },
   "dependencies": {
     "@vigil/core": "workspace:*",

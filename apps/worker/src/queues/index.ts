@@ -1,6 +1,11 @@
 import { Queue } from "bullmq";
-import { redisConnection } from "./redis";
-import { INJESTION_QUEUE, type IngestionJobData } from "./types";
+import { redisConnection } from "../config/redis";
+import {
+  INJESTION_QUEUE,
+  MONITOR_QUEUE,
+  type MonitorJobData,
+  type IngestionJobData,
+} from "./types";
 
 export const injestionQueue = new Queue<IngestionJobData>(INJESTION_QUEUE, {
   connection: redisConnection,
@@ -11,4 +16,8 @@ export const injestionQueue = new Queue<IngestionJobData>(INJESTION_QUEUE, {
       delay: 20000,
     },
   },
+});
+
+export const monitorQueue = new Queue<MonitorJobData>(MONITOR_QUEUE, {
+  connection: redisConnection,
 });
