@@ -1,6 +1,9 @@
 {
   "name": "@vigil/worker",
   "version": "1.0.0",
+  "scripts": {
+    "dev": "tsx watch src/index.ts"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./queue": "./src/queues/index.ts"
@@ -9,5 +12,8 @@
     "@vigil/core": "workspace:*",
     "bullmq": "^6.5.3",
     "ioredis": "^6.0.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
   }
 }

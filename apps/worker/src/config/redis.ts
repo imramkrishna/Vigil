@@ -9,7 +9,6 @@ if (!process.env.REDIS_CONNECTION_URL) {
 }
 const connectionString =
   process.env.REDIS_CONNECTION_URL ?? "redis://localhost:6379";
-  console.log("Conn String: ",connectionString)
 export const redisConnection = new Redis(connectionString, {
   maxRetriesPerRequest: null,
 });
