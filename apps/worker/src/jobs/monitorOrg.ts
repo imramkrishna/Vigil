@@ -19,12 +19,12 @@ export async function monitorOrg(orgId: string) {
   const services = await listMonitoredServices(orgId);
   if (services.length === 0) return stopMonitoring(orgId); // its last monitored service was turned off or deleted
 
-  // 2. Error lines from the last 2 minutes: one Cloud Logging call per GCP connection + project
+  // 2. Error lines from the last 5 minutes: one Cloud Logging call per GCP connection + project
   const linesByService = await readErrorLines(orgId, services);
 
   for (const service of services) {
-    // 3. Add the lines to the service's Redis window and check the two rules
-    const signals = await detect(service, linesByService.get(service.id) ?? []);
+    // 3. Check the two rules against the service's lines
+    const signals = detect(service, linesByService.get(service.id) ?? []);
 
     // 4. One open incident per service: open a new one, or attach to the open one
     for (const signal of signals) {

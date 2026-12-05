@@ -38,9 +38,9 @@ flowchart TD
     end
 
     subgraph Vigil["Vigil"]
-        Poll["Phase 1: monitor job (worker)<br/>every 20 s, one entries:list per GCP project"]
+        Poll["Phase 1: monitor job (worker)<br/>every minute, one entries:list per GCP project"]
         Ingest["Phase 2: POST /api/ingest/gcp-logs/:token (api)<br/>verify token, queue, reply 204"]
-        Detect["Detector (worker)<br/>per-service window in Redis + rules"]
+        Detect["Detector (worker)<br/>two rules on the last 5 minutes of error lines"]
         Open["openOrAttachIncident (core)<br/>at most one open automatic incident per service"]
         Inv["investigate-incident job (worker)<br/>runs the existing LangGraph graph"]
         UI["Incidents view, incident chat and timeline"]
@@ -69,17 +69,15 @@ sequenceDiagram
     participant M as Monitor job (worker)
     participant DB as Postgres (RLS)
     participant G as Cloud Logging
-    participant R as Redis
     participant Q as investigate-incident queue
 
-    S->>M: run for orgId (every 20 s)
-    M->>DB: monitored services and their connections (withOrgContext)
+    S->>M: run for orgId (every minute)
+    M->>DB: monitored services, their connections and last resolved time (withOrgContext)
     loop one call per GCP connection + project
-        M->>G: entries:list (services OR'ed, errors only, last 2 min)
+        M->>G: entries:list (services OR'ed, errors only, last 5 min)
         G-->>M: error lines
     end
-    M->>R: add lines to each service's window (keyed by insertId), trim, count
-    M->>M: evaluate rules → signals
+    M->>M: drop lines from before the last resolution, evaluate rules → signals
     M->>DB: openOrAttachIncident(signal), one transaction
     alt new incident
         M->>Q: add job (job ID = incident ID)
@@ -90,15 +88,15 @@ sequenceDiagram
 
 | Item | Behavior |
 | :--- | :--- |
-| **Schedule** | One BullMQ job scheduler per org that has at least one monitored service, running every **20 seconds**. The API creates or removes it when monitoring is switched on or off, or when a service is deleted. The worker rebuilds all schedulers when it starts (section 3.2). |
+| **Schedule** | One BullMQ job scheduler per org that has at least one monitored service, running once a **minute**. The API creates or removes it when monitoring is switched on or off, or when a service is deleted. The worker rebuilds all schedulers when it starts (section 3.2). |
 | **Request** | One `entries:list` call per group. The filter ORs together each service's existing resource clauses (the ones `resourceFilter` builds in `packages/core/src/logs/adapters/gcp-adapter.ts`) and adds `severity>=ERROR OR httpRequest.status>=500`. That's the same "an HTTP 5xx counts as an error" rule `levelOf` applies when it normalizes lines. |
-| **Window** | Each call re-reads the **last 2 minutes**, up to 500 lines. Because of the re-read, lines that reach Cloud Logging late are still seen. The detector drops the duplicates. |
+| **Window** | Each call reads the **last 5 minutes**, the rules' window, up to 500 lines. Every run reads the whole window fresh, so nothing is kept between runs, and lines that reach Cloud Logging late are still counted. |
 | **Mapping** | Each line is assigned to its service by its resource labels: `service_name` for Cloud Run, and the `compute.googleapis.com/resource_name` label for VMs. Lines that match no monitored service are dropped. |
 | **Credentials** | The same decrypted service account key `queryServiceLogs` uses. The adapter already caches one auth client per key, so polling doesn't request a new token on every call. |
 
-**Quota.** Cloud Logging allows **60 `entries:list` calls per minute per project**, and that limit can't be raised. Phase 1 uses 3 calls a minute per project, however many services are monitored. The rest of that budget is shared with the Evidence Drawer, which makes 10 calls a minute for each drawer open on Live, and with the agent's log tools (see Spec 00, Issue 14).
+**Quota.** Cloud Logging allows **60 `entries:list` calls per minute per project**, and that limit can't be raised. Phase 1 uses 1 call a minute per project, however many services are monitored. The rest of that budget is shared with the Evidence Drawer, which makes 10 calls a minute for each drawer open on Live, and with the agent's log tools (see Spec 00, Issue 14).
 
-**Latency.** About 20–40 seconds from a log line to an incident: up to one polling interval, plus Cloud Logging's own ingestion delay.
+**Latency.** About 1–2 minutes from a log line to an incident: up to one polling interval, plus Cloud Logging's own ingestion delay.
 
 ### 2.4 Phase 2: push (detection in seconds)
 
@@ -130,23 +128,26 @@ How Vigil handles a push:
 1. `POST /api/ingest/gcp-logs/:token` needs no session. It hashes the token, finds the GCP connection and therefore the org, and rejects an unknown token with `401`.
 2. Each Pub/Sub message's `data` field holds one base64-encoded Cloud Logging entry. The endpoint queues the batch as one `ingest-gcp-logs` job and replies `204` straight away. Pub/Sub retries anything that isn't `2xx`, so the same message can arrive more than once. The detector drops repeats.
 3. The worker turns each entry into Vigil's `LogEntry`, using the same mapping the adapter uses for `entries:list` results. It assigns each line to one of that org's monitored services (same project, same resource labels) and runs the detector.
-4. A connection with real-time alerts on drops to a **safety poll**: every 5 minutes, it reads the last 6. An errors-only sink sends nothing while services are healthy, so silence can't reveal a broken sink. If the safety poll finds error lines more than a minute old that push never delivered, the connection is marked "Real-time alerts not arriving" and its services go back to 20-second polling.
+4. A connection with real-time alerts on drops to a **safety poll**: every 5 minutes, it reads the last 6. An errors-only sink sends nothing while services are healthy, so silence can't reveal a broken sink. If the safety poll finds error lines more than a minute old that push never delivered, the connection is marked "Real-time alerts not arriving" and its services go back to 1-minute polling.
 
 Once Spec 13 lands, the push subscription can also sign each request as the customer's `vigil-reader` service account (Pub/Sub push authentication). Vigil then also checks that the request's identity token belongs to the connection's `customerSaEmail`, not just the URL token.
 
 ### 2.5 Detector
 
-The worker keeps a **Redis sorted set** of recent error lines for each monitored service. Each member is a line's Cloud Logging `insertId`, and its score is the line's timestamp. Adding a line that's already in the set changes nothing, so overlapping polls and Pub/Sub redeliveries are never counted twice. After each batch, the detector:
+The detector is a plain function with **no state of its own**. Each run gives it a service's error lines from the last 5 minutes, read fresh from Cloud Logging, which already stores every line once. So there is nothing to deduplicate and nothing to keep between runs. Like Datadog's log monitors, it counts where the logs already are, and the alert state lives on the incident.
 
-1. drops members older than the rule window,
-2. trims the set to 1,000 members (counts above that are treated as "at least 1,000"), and
-3. evaluates the rules.
+1. **Drop lines a person already dealt with**: lines written before the service's last incident was resolved (`listMonitoredServices` returns that time). Without this, the run right after a person resolves an incident would still see the same errors and open a new one.
+2. **Evaluate the rules** on the lines that are left.
+
+While errors stay in the window, each run produces the same signal again. That's harmless: it attaches to the open incident, and `signal` events are written at most once a minute (section 2.8).
+
+Phase 2's pushed lines arrive in small batches with no window to re-read, so Phase 2 adds a per-service window when it's built (section 2.4).
 
 Phase 1 ships two rules, built into the code:
 
 | Rule | Fires when | Severity (tier 1 / tiers 2–3) |
 | :--- | :--- | :--- |
-| **Crash** | Any line at `fatal`, or any line that matches a known crash signature. Fires on the first matching line. Examples of signatures: Cloud Run's "Memory limit of … exceeded", "Container called exit", a Go `panic:`, a Java `OutOfMemoryError`. | SEV-1 / SEV-2 |
+| **Crash** | Any line at `fatal`, or any line that matches a known crash signature, in the last 5 minutes. Examples of signatures: Cloud Run's "Memory limit of … exceeded", "Container called exit", a Go `panic:`, a Java `OutOfMemoryError`. | SEV-1 / SEV-2 |
 | **Error burst** | At least **10** lines at `error` or above for the service in the last **5 minutes**. HTTP 5xx lines count. | SEV-2 / SEV-3 |
 
 - Severity comes from the existing `ops_services.tier`, where 1 is the most critical.
@@ -185,7 +186,7 @@ Each signal is handled in one `withOrgContext` transaction:
 | More errors while the incident is open | `last_signal_at` is updated and a `signal` event is added, at most one per minute per incident, so a storm doesn't flood the timeline. The status doesn't change. |
 | No error lines for **15 minutes** | One `quiet` event: "Errors stopped at 10:42 UTC". The incident isn't resolved automatically. A person decides. |
 | Errors come back after a `quiet` event | A `reactivated` event, and the status goes back to `investigating`. No second investigation starts automatically; a person can start one from the chat. |
-| A person resolves the incident | The next signal opens a new incident. Its first event links to the previous one, for example "checkout-api's last incident was resolved 4 minutes ago". |
+| A person resolves the incident | Errors logged before the resolution are ignored from then on. The next signal from newer errors opens a new incident. Its first event links to the previous one, for example "checkout-api's last incident was resolved 4 minutes ago". |
 | Reading logs fails | Never opens an incident (see section 6). |
 
 ### 2.9 Incident timeline: `incident_events`
@@ -220,7 +221,7 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 | New `incident_events` table: `id`, `org_id`, `incident_id`, `kind`, `actor_id` (nullable), `detail` (jsonb), `created_at` | Forced RLS, like every tenant table. Indexed on `(incident_id, created_at)`. The app never updates or deletes rows. |
 | Phase 2: `org_integrations.ingest_token_hash` (text, nullable) | Only the SHA-256 hash is stored. Add a hash helper next to `encryptSecret` in `packages/core/src/security/crypto.ts`. |
 
-**Redis, not the database:** the detector window (one sorted set per monitored service), monitor health per service and per connection (last check, last error, push or poll mode, last push received), the hourly investigation counter per org, and the per-incident one-signal-event-per-minute guard.
+**Redis, not the database:** monitor health per service and per connection (last check, last error, push or poll mode, last push received), and the hourly investigation counter per org. Detection keeps nothing in Redis: each run reads the last 5 minutes from Cloud Logging, and the one-signal-event-per-minute guard reads the incident's own timeline.
 
 ### 3.2 Worker (`apps/worker`)
 
@@ -240,7 +241,7 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 | :--- | :--- |
 | `logs/` | One new exported function that reads error lines for several services in one project and returns them assigned to their services. The adapter's mapping from Google's entry format to `LogEntry` is also exported, for Phase 2. |
 | `incidents/` | `openOrAttachIncident`, the incident event helpers, and `last_signal_at` updates. `updateIncidentStatus` also writes a `status_changed` event. `createIncident` writes `opened`. |
-| `services/` | `upsertOpsService` accepts `monitoringEnabled`. New `listMonitoredServices(orgId)`. |
+| `services/` | `upsertOpsService` accepts `monitoringEnabled`. New `listMonitoredServices(orgId)`, which also returns each service's last resolved incident time. |
 | `chats/` | `getOrCreateConversation` can create a chat with no owner, for chats Vigil creates itself. |
 
 ### 3.4 API (`apps/api`)
@@ -281,7 +282,7 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 
 ## 5. Non-goals
 
-- Storing logs in Vigil. The detector keeps only recent error lines' IDs and timestamps for the rule window, at most 1,000 per service. Investigations read the lines from Cloud Logging when they need them.
+- Storing logs in Vigil. The detector keeps nothing between runs. Investigations read the lines from Cloud Logging when they need them.
 - Metric-based detection (latency, CPU, memory) and baseline or anomaly detection. Possible later, most likely through Cloud Monitoring.
 - One incident per distinct error message, the way an error tracker groups errors. Vigil opens one incident per service outage.
 - Log sources outside GCP. Deferred, see [Spec 12](./12-multi-cloud-integrations-and-live-logs.md), section 8.
@@ -295,8 +296,8 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 | Cloud Logging returns `403` (key revoked, role removed) | No incident. The connection is set to `error` with Google's message (via the existing `updateOrgIntegrationStatus`), and its services show "Paused: GCP connection error". That group isn't polled again until the connection's **Test** succeeds. |
 | Cloud Logging returns `429` (quota used up) | No incident. That group skips its next 3 polls (one minute), and its health shows "Throttled by Cloud Logging". |
 | Cloud Logging times out (8 seconds) | No incident. The next poll retries. |
-| The worker was down for a while | Polling resumes when it starts. Lines more than 2 minutes old by then aren't re-read. An outage that's still going is detected from new lines. |
-| Redis restarted and the windows were lost | Counting starts again from zero, and an ongoing burst is detected again within one window. Schedulers are rebuilt from the database when the worker starts. |
+| The worker was down for a while | Polling resumes when it starts. Each run reads the last 5 minutes, so an outage that's still going, or one that ended less than 5 minutes ago, is detected on the first run. |
+| Redis restarted | Detection is unaffected, because it keeps nothing in Redis. Schedulers are rebuilt from the database when the worker starts. |
 | Two runs (or a poll and a push) detect the same outage at the same moment | The partial unique index lets one insert win, and the other attaches to it. Exactly one incident opens. |
 | The investigation job fails (model or tool error) | Two attempts. After the last one: an `investigation_failed` event, the incident stays `investigating`, and the chat offers "Run investigation". |
 | The org reached its hourly investigation cap | The incident opens with an `investigation_skipped` event. No LLM call is made. |
@@ -304,19 +305,19 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 | Monitoring is switched on for a service without a platform or GCP connection | `400` with the reason. Nothing is scheduled. |
 | A push arrives with an unknown or rotated token | `401`. Nothing is queued. |
 | A push contains lines for a project or resource with no monitored service in that org | `204`. The lines are dropped and counted as unmatched in the connection's health. |
-| The customer deletes the sink or the subscription (Phase 2) | The safety poll finds error lines that push didn't deliver. The connection shows "Real-time alerts not arriving", and its services go back to 20-second polling. |
-| An error storm (thousands of lines a minute) | Each service's window is capped at 1,000 lines, and `signal` events are written at most once a minute per incident. |
-| Lines arrive late | Windows use each line's own timestamp. Phase 1 counts lines that are up to 2 minutes late. Phase 2 counts late lines whenever Pub/Sub delivers them. |
+| The customer deletes the sink or the subscription (Phase 2) | The safety poll finds error lines that push didn't deliver. The connection shows "Real-time alerts not arriving", and its services go back to 1-minute polling. |
+| An error storm (thousands of lines a minute) | Each read returns at most 500 lines, so a count above that shows as 500, still far over the threshold. `signal` events are written at most once a minute per incident. |
+| Lines arrive late | The window uses each line's own timestamp. Phase 1 counts lines that are up to 5 minutes late. Phase 2 counts late lines whenever Pub/Sub delivers them. |
 
 ## 7. Acceptance Criteria
 
 **Phase 1**
 - [ ] `pnpm dev` starts the worker.
 - [ ] Switching monitoring on for a Cloud Run service creates exactly one scheduler for the org. Switching off the org's last monitored service removes it.
-- [ ] With 5 monitored services in one project, the monitor makes at most 3 `entries:list` calls per minute for that project (covered by a test with a mocked adapter).
-- [ ] 10 error lines within 5 minutes open exactly one incident within 40 seconds of the tenth line reaching Cloud Logging. The incident has `source = log_monitor`, the right severity for the service's tier, and a title with no log text.
+- [ ] With 5 monitored services in one project, the monitor makes at most 1 `entries:list` call per minute for that project (covered by a test with a mocked adapter).
+- [ ] 10 error lines within 5 minutes open exactly one incident within 2 minutes of the tenth line reaching Cloud Logging. The incident has `source = log_monitor`, the right severity for the service's tier, and a title with no log text.
 - [ ] A single `fatal` line, or a single line matching a crash signature, opens an incident.
-- [ ] Re-reading the same lines in overlapping polls doesn't change the count (covered by a detector unit test).
+- [ ] Errors logged before a person resolved the service's last incident never open a new incident (covered by a detector unit test).
 - [ ] Two simultaneous detections for the same service create one incident (covered by a database test).
 - [ ] A signal for a service that already has an open incident, opened by a person or by Vigil, attaches to it and adds a `signal` event instead of opening a new incident.
 - [ ] The automatic investigation runs once per incident, saves its answer as the first message in the incident's chat, and moves the incident to `monitoring`.
@@ -332,4 +333,4 @@ Incidents have nowhere to store a timeline today. `timeline` exists only in Lang
 - [ ] Pub/Sub redelivering a message doesn't change the count.
 - [ ] A request with an unknown token gets `401` and queues nothing.
 - [ ] Once real-time alerts are connected, detection polling for that project drops to one call every 5 minutes.
-- [ ] After the customer deletes the sink, the safety poll notices, and the connection's services go back to 20-second polling.
+- [ ] After the customer deletes the sink, the safety poll notices, and the connection's services go back to 1-minute polling.

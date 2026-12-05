@@ -16,8 +16,11 @@ export { parseGcpTarget } from "./adapters/gcp-adapter";
 
 /** With no start time, a query covers the last 5 minutes (a live tail). */
 const TAIL_WINDOW_MS = 5 * 60_000;
-/** Each monitor run re-reads this much, so lines that reach Cloud Logging late are still seen. */
-const MONITOR_LOOKBACK_MS = 2 * 60_000;
+/**
+ * The log monitor counts error lines from this many recent minutes (Spec 14). Each run reads
+ * the whole window fresh from Cloud Logging, so nothing is kept between runs.
+ */
+export const MONITOR_WINDOW_MINUTES = 5;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
@@ -57,7 +60,7 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
 }
 
 /**
- * The log monitor's read (Spec 14): error lines from the last 2 minutes for each service, keyed
+ * The log monitor's read (Spec 14): error lines from the last 5 minutes for each service, keyed
  * by service ID. Services that share a GCP connection and project are read with one request.
  * A group that fails to read is logged and left out, so a read error never opens an incident.
  */
@@ -65,7 +68,7 @@ export async function readErrorLines(
   orgId: string,
   services: OpsService[]
 ): Promise<Map<string, LogEntry[]>> {
-  const start = new Date(Date.now() - MONITOR_LOOKBACK_MS);
+  const start = new Date(Date.now() - MONITOR_WINDOW_MINUTES * 60_000);
   const linesByService = new Map<string, LogEntry[]>();
 
   for (const group of groupByConnectionAndProject(services)) {

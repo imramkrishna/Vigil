@@ -1,15 +1,14 @@
 /**
- * The log monitor's detector (Spec 14, section 2.5). Each monitored service has a window of
- * recent error lines in Redis: a sorted set whose members are the lines' Cloud Logging IDs and
- * whose scores are their timestamps. Re-read lines are already in the set, so they never count twice.
+ * The log monitor's two rules (Spec 14, section 2.5). Each run passes in a service's error
+ * lines from the last few minutes, read fresh from Cloud Logging, so nothing is kept between runs.
  */
-import type { LogEntry, MonitorSignal, OpsService } from "@vigil/core";
-import { redisConnection as redis } from "../config/redis";
+import {
+  MONITOR_WINDOW_MINUTES,
+  type LogEntry,
+  type MonitoredService,
+  type MonitorSignal,
+} from "@vigil/core";
 
-const WINDOW_MINUTES = 5;
-const WINDOW_MS = WINDOW_MINUTES * 60_000;
-/** Above this, the count is "at least 1,000"; keeps an error storm from filling Redis. */
-const MAX_WINDOW_LINES = 1_000;
 /** The error-burst rule fires at this many error lines within the window. */
 const BURST_THRESHOLD = 10;
 
@@ -21,32 +20,27 @@ const CRASH_SIGNATURES = [
 ];
 
 /**
- * Adds the service's error lines to its window and checks the two rules. The rules only run when
- * the lines include new ones, so a service whose errors stopped stops producing signals.
+ * Checks the two rules against a service's error lines. Lines written before the service's
+ * last incident was resolved are left out: a person already dealt with them.
  *
  * @example
- * await detect(checkoutApi, lines);
- * // → [{ rule: "error_burst", severity: "SEV-2", lineCount: 37, serviceName: "checkout-api", … }]
- * // → [] when nothing new arrived or no rule matched
+ * detect(checkoutApi, lines);
+ * // → [{ rule: "error_burst", severity: "SEV-2", lineCount: 12, serviceName: "checkout-api", … }]
+ * // → [] when no rule matches
  */
-export async function detect(service: OpsService, lines: LogEntry[]): Promise<MonitorSignal[]> {
-  if (lines.length === 0) return [];
-
-  const key = `monitor:window:${service.id}`;
-  const newLines = await addToWindow(key, lines);
-  if (newLines.length === 0) return [];
-
+export function detect(service: MonitoredService, lines: LogEntry[]): MonitorSignal[] {
+  const unhandled = lines.filter((line) => isAfter(line, service.lastResolvedAt));
   const signal = {
     orgId: service.orgId,
     serviceId: service.id,
     serviceName: service.name,
-    windowMinutes: WINDOW_MINUTES,
+    windowMinutes: MONITOR_WINDOW_MINUTES,
   };
   const isCritical = service.tier === 1;
   const signals: MonitorSignal[] = [];
 
-  // Crash: fires on the first new crash line.
-  const crashLines = newLines.filter((line) => crashLabelOf(line));
+  // Crash: any crash line.
+  const crashLines = unhandled.filter((line) => crashLabelOf(line));
   if (crashLines.length > 0) {
     signals.push({
       ...signal,
@@ -58,39 +52,22 @@ export async function detect(service: OpsService, lines: LogEntry[]): Promise<Mo
     });
   }
 
-  // Error burst: at least 10 error lines in the window.
-  const window = await windowStats(key);
-  if (window.count >= BURST_THRESHOLD) {
+  // Error burst: at least 10 error lines.
+  if (unhandled.length >= BURST_THRESHOLD) {
     signals.push({
       ...signal,
       rule: "error_burst",
       severity: isCritical ? "SEV-2" : "SEV-3",
-      lineCount: window.count,
-      firstAt: window.firstAt,
-      lastAt: window.lastAt,
+      lineCount: unhandled.length,
+      ...timeRange(unhandled),
     });
   }
   return signals;
 }
 
-/** Adds the lines to the window, drops lines that fell out of it, and returns the lines it didn't have yet. */
-async function addToWindow(key: string, lines: LogEntry[]): Promise<LogEntry[]> {
-  const scores = await redis.zmscore(key, ...lines.map((line) => line.id));
-  const newLines = lines.filter((_, i) => scores[i] === null);
-
-  await redis.zadd(key, ...lines.flatMap((line) => [Date.parse(line.timestamp), line.id]));
-  await redis.zremrangebyscore(key, "-inf", Date.now() - WINDOW_MS);
-  await redis.zremrangebyrank(key, 0, -(MAX_WINDOW_LINES + 1));
-  await redis.pexpire(key, 2 * WINDOW_MS); // a quiet service's window is deleted
-  return newLines;
-}
-
-/** How many lines the window holds, and the times of its oldest and newest. */
-async function windowStats(key: string) {
-  const count = await redis.zcard(key);
-  const [, oldest] = await redis.zrange(key, "0", "0", "WITHSCORES"); // [member, score]
-  const [, newest] = await redis.zrange(key, "-1", "-1", "WITHSCORES");
-  return { count, firstAt: new Date(Number(oldest)), lastAt: new Date(Number(newest)) };
+/** Whether the line was written after `time`. Always true when there is no time. */
+function isAfter(line: LogEntry, time: Date | null): boolean {
+  return !time || Date.parse(line.timestamp) > time.getTime();
 }
 
 /**

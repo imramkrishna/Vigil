@@ -376,7 +376,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
                 Watch logs and open incidents automatically
               </span>
               <span className="mt-0.5 block text-[12.5px] leading-relaxed text-subtle">
-                Vigil checks this service&apos;s errors every 20 seconds. It opens an incident on a crash,
+                Vigil checks this service&apos;s errors every minute. It opens an incident on a crash,
                 or on 10 or more errors within 5 minutes.
               </span>
             </span>

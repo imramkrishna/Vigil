@@ -41,11 +41,11 @@ function monitorSchedulerId(orgId: string) {
   return `monitor:${orgId}`;
 }
 
-/** Adds a monitor-logs job for this org every 20 seconds. Safe to call again: it updates, never duplicates. */
+/** Adds a monitor-logs job for this org every minute. Safe to call again: it updates, never duplicates. */
 export function startMonitoring(orgId: string) {
   return monitorQueue.upsertJobScheduler(
     monitorSchedulerId(orgId),
-    { every: 20_000 },                  // ← the 20 seconds
+    { every: 60_000 },                  // ← once a minute
     {
       name: "monitor-org",
       data: { orgId },                  // becomes job.data.orgId in monitorWorker

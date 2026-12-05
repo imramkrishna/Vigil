@@ -1,7 +1,8 @@
-import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, ilike, sql } from "drizzle-orm";
 import {
   account,
   db,
+  incidents,
   members,
   opsDeploys,
   opsServices,
@@ -112,15 +113,26 @@ export async function listOpsServices(orgId: string) {
   });
 }
 
-/** The org's services with log monitoring turned on (Spec 14). */
+/**
+ * The org's services with log monitoring turned on (Spec 14), each with the time its last
+ * incident was resolved. The monitor ignores errors from before that: a person dealt with them.
+ */
 export async function listMonitoredServices(orgId: string) {
   return withOrgContext(orgId, async (tx) => {
     return tx
-      .select()
+      .select({
+        ...getTableColumns(opsServices),
+        lastResolvedAt: sql<Date | null>`(
+          select max(${incidents.resolvedAt}) from ${incidents}
+          where ${incidents.serviceId} = ${opsServices.id}
+        )`.mapWith(incidents.resolvedAt),
+      })
       .from(opsServices)
       .where(and(eq(opsServices.orgId, orgId), eq(opsServices.monitoringEnabled, true)));
   });
 }
+
+export type MonitoredService = Awaited<ReturnType<typeof listMonitoredServices>>[number];
 
 /** Every org's ID. `orgs` has no row-level security, so this needs no org context. */
 export async function listOrgIds(): Promise<string[]> {
