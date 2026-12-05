@@ -10,6 +10,7 @@
  * Google's API calls a log line a "LogEntry" (its endpoint is entries:list); this file says "log".
  *
  * The other exports are used outside that path:
+ *   - queryGcpErrorLines()      the log monitor's read: error lines for several services at once.
  *   - checkGcpAccess()          "Test" on a saved GCP connection.
  *   - parseServiceAccountKey()  validates a pasted key before it is stored.
  *   - parseGcpTarget()          validates a service's GCP settings.
@@ -25,6 +26,10 @@ import type { LogEntry, LogLevel, LogQuery } from "../types";
 const LIST_LOGS_URL = "https://logging.googleapis.com/v2/entries:list";
 const LOGGING_READ_SCOPE = "https://www.googleapis.com/auth/logging.read";
 const REQUEST_TIMEOUT_MS = 8_000;
+/** The most error lines one monitor read returns, for all its services together. */
+const ERROR_LINES_PAGE_SIZE = 500;
+/** The label that holds a VM's name; its resource labels hold only the numeric instance ID. */
+const VM_NAME_LABEL = "compute.googleapis.com/resource_name";
 
 /** Vigil level → Cloud Logging severity. Used as a minimum when filtering. */
 const LEVEL_TO_SEVERITY: Record<LogLevel, string> = {
@@ -65,7 +70,8 @@ interface GoogleLog {
   textPayload?: string;
   jsonPayload?: Record<string, unknown>;
   httpRequest?: HttpRequest;
-  resource?: { labels?: Record<string, string> };
+  resource?: { type?: string; labels?: Record<string, string> };
+  labels?: Record<string, string>;
   trace?: string;
 }
 
@@ -104,6 +110,31 @@ export async function queryGcpLogs(
   const filter = buildFilter(target, query);
   const logs = await fetchLogs(keyJson, target.projectId, filter, query.limit);
   return logs.map((log) => toLogEntry(log, target));
+}
+
+/**
+ * The log monitor's read: error lines since `start` for several services in one project, with
+ * one request. An error line is ERROR or above, or an HTTP 5xx. The result lines up with
+ * `targets`: `result[i]` holds the lines of `targets[i]`, newest first.
+ *
+ * @example
+ * await queryGcpErrorLines(keyJson, "my-proj", [checkoutApi, apiVm], new Date("2026-12-01T10:00:00Z"));
+ * // → [
+ * //     [{ id: "65f2a1c0000b3e", service: "checkout-api", level: "error", … }],  // checkout-api
+ * //     [],                                                                     // api-vm-01
+ * //   ]
+ */
+export async function queryGcpErrorLines(
+  keyJson: string,
+  projectId: string,
+  targets: PlatformConfig[],
+  start: Date
+): Promise<LogEntry[][]> {
+  const filter = errorLinesFilter(targets, start);
+  const logs = await fetchLogs(keyJson, projectId, filter, ERROR_LINES_PAGE_SIZE);
+  return targets.map((target) =>
+    logs.filter((log) => isFromTarget(log, target)).map((log) => toLogEntry(log, target))
+  );
 }
 
 /**
@@ -362,10 +393,50 @@ function resourceFilter(target: PlatformConfig): string[] {
 
   const clauses = [
     'resource.type="gce_instance"',
-    `labels."compute.googleapis.com/resource_name"=${quoted(target.instanceName)}`,
+    `labels."${VM_NAME_LABEL}"=${quoted(target.instanceName)}`,
   ];
   if (target.zone) clauses.push(`resource.labels.zone=${quoted(target.zone)}`);
   return clauses;
+}
+
+/**
+ * The log monitor's filter: any of the targets, since `start`, errors only.
+ *
+ * @example
+ * errorLinesFilter([checkoutApi, apiVm], new Date("2026-12-01T10:00:00Z"));
+ * // → one line, wrapped here for reading:
+ * //   ((resource.type="cloud_run_revision" AND resource.labels.service_name="checkout-api")
+ * //    OR (resource.type="gce_instance" AND labels."compute.googleapis.com/resource_name"="api-vm-01"))
+ * //   AND timestamp>="2026-12-01T10:00:00.000Z"
+ * //   AND (severity>=ERROR OR httpRequest.status>=500)
+ */
+function errorLinesFilter(targets: PlatformConfig[], start: Date): string {
+  const anyTarget = targets.map((target) => `(${resourceFilter(target).join(" AND ")})`).join(" OR ");
+  return [
+    `(${anyTarget})`,
+    `timestamp>="${start.toISOString()}"`,
+    "(severity>=ERROR OR httpRequest.status>=500)",
+  ].join(" AND ");
+}
+
+/**
+ * Whether a log came from this Cloud Run service or VM: the same checks as `resourceFilter`,
+ * made on a log that has already been read.
+ */
+function isFromTarget(log: GoogleLog, target: PlatformConfig): boolean {
+  const resource = log.resource?.labels ?? {};
+  if (target.platform === "cloud_run") {
+    return (
+      log.resource?.type === "cloud_run_revision" &&
+      resource.service_name === target.serviceName &&
+      (!target.region || resource.location === target.region)
+    );
+  }
+  return (
+    log.resource?.type === "gce_instance" &&
+    log.labels?.[VM_NAME_LABEL] === target.instanceName &&
+    (!target.zone || resource.zone === target.zone)
+  );
 }
 
 /**

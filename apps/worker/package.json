@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@vigil/core": "workspace:*",
+    "@vigil/graphs": "workspace:*",
     "bullmq": "^6.5.3",
     "ioredis": "^6.0.0"
   },

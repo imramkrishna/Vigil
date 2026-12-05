@@ -17,7 +17,7 @@ import {
   type IncidentStatus,
   type Severity,
 } from "@vigil/core";
-import { getVigilGraph } from "@vigil/graphs";
+import { runInvestigation } from "@vigil/graphs";
 
 // GET /api/incidents — List all incidents / failure evaluations for the active organization
 export async function listIncidentsController(req: Request, res: Response) {
@@ -187,47 +187,15 @@ export async function createIncidentController(req: Request, res: Response) {
       pickedService ?? (incident.serviceId ? await getOpsServiceById(orgId, incident.serviceId) : null);
     const knownServices = service ? [] : (await listOpsServices(orgId)).map((s) => s.name);
 
-    const graph = await getVigilGraph();
-    const state = await graph.invoke(
-      {
-        orgId,
-        threadId,
-        incidentId: incident.id,
-        severity: incident.severity,
-        query: cleanPrompt,
-        serviceName: service?.name,
-        knownServices,
-      },
-      {
-        configurable: { thread_id: threadId },
-      }
-    );
-
-    // The first evaluation moves a new incident to monitoring; follow-ups keep its status.
-    if (incident.status === "investigating") {
-      await updateIncidentStatus(orgId, incident.id, "monitoring");
-    }
-    const updatedIncident = await getIncidentById(orgId, incident.id);
-
-    const answer =
-      state.answer ||
-      "Evaluation completed. Review the ranked root-cause hypotheses and suggested fixes below.";
-
-    await appendConversationMessage({
-      orgId,
+    const { state, answer } = await runInvestigation({
+      incident,
+      threadId,
       conversationId: conversation.id,
-      role: "assistant",
-      mode: "incident",
-      content: answer,
-      confidence: state.confidence,
-      grounded: true,
-      metadata: {
-        citations: state.citations,
-        timeline: state.timeline,
-        hypotheses: state.hypotheses,
-        suggestedFixes: state.suggestedFixes,
-      },
+      query: cleanPrompt,
+      serviceName: service?.name,
+      knownServices,
     });
+    const updatedIncident = await getIncidentById(orgId, incident.id);
 
     let chatTitle = conversation.title;
     if (

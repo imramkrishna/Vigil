@@ -111,6 +111,9 @@ importers:
       '@vigil/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@vigil/graphs':
+        specifier: workspace:*
+        version: link:../../packages/graphs
       bullmq:
         specifier: ^6.5.3
         version: 6.5.3(ioredis@6.0.0)(pg@8.23.1)

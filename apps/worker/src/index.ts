@@ -1,5 +1,6 @@
 import "./workers/injestionWorker";
 import "./workers/monitorWorker";
+import "./workers/investigateWorker";
 import { restoreMonitoringSchedules } from "./queues";
 
 restoreMonitoringSchedules()

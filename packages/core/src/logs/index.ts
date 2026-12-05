@@ -1,4 +1,4 @@
-import type { OrgIntegration, PlatformConfig } from "../db";
+import type { OpsService, OrgIntegration, PlatformConfig } from "../db";
 import { InvalidInputError } from "../errors";
 import {
   decryptIntegrationSecret,
@@ -8,7 +8,7 @@ import {
   type PublicOrgIntegration,
 } from "../integrations";
 import { getServiceByName } from "../services";
-import { checkGcpAccess, parseGcpTarget, queryGcpLogs } from "./adapters/gcp-adapter";
+import { checkGcpAccess, parseGcpTarget, queryGcpErrorLines, queryGcpLogs } from "./adapters/gcp-adapter";
 import type { ConnectionTestResult, LogEntry, LogLevel } from "./types";
 
 export * from "./types";
@@ -16,6 +16,8 @@ export { parseGcpTarget } from "./adapters/gcp-adapter";
 
 /** With no start time, a query covers the last 5 minutes (a live tail). */
 const TAIL_WINDOW_MS = 5 * 60_000;
+/** Each monitor run re-reads this much, so lines that reach Cloud Logging late are still seen. */
+const MONITOR_LOOKBACK_MS = 2 * 60_000;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
@@ -52,6 +54,57 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
     keyword: query.keyword?.trim() || undefined,
     limit: clampLimit(query.limit),
   });
+}
+
+/**
+ * The log monitor's read (Spec 14): error lines from the last 2 minutes for each service, keyed
+ * by service ID. Services that share a GCP connection and project are read with one request.
+ * A group that fails to read is logged and left out, so a read error never opens an incident.
+ */
+export async function readErrorLines(
+  orgId: string,
+  services: OpsService[]
+): Promise<Map<string, LogEntry[]>> {
+  const start = new Date(Date.now() - MONITOR_LOOKBACK_MS);
+  const linesByService = new Map<string, LogEntry[]>();
+
+  for (const group of groupByConnectionAndProject(services)) {
+    try {
+      const keyJson = await loadServiceAccountKey(orgId, group.integrationId);
+      const targets = group.services.map((service) => service.target);
+      const lines = await queryGcpErrorLines(keyJson, group.projectId, targets, start);
+      group.services.forEach((service, i) => linesByService.set(service.id, lines[i] ?? []));
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.error(`[Monitor] Couldn't read logs for project ${group.projectId} (org ${orgId}): ${reason}`);
+    }
+  }
+  return linesByService;
+}
+
+interface ServiceGroup {
+  /** Null uses the org's default GCP connection. */
+  integrationId: string | null;
+  projectId: string;
+  services: { id: string; target: PlatformConfig }[];
+}
+
+/** Services grouped by the GCP connection and project their logs are read with. */
+function groupByConnectionAndProject(services: OpsService[]): ServiceGroup[] {
+  const groups = new Map<string, ServiceGroup>();
+  for (const service of services) {
+    if (!service.platformConfig) continue; // saved before logs were set up
+    const target = parseGcpTarget(service.platform, service.platformConfig);
+    const key = `${service.integrationId ?? "default"}/${target.projectId}`;
+    const group = groups.get(key) ?? {
+      integrationId: service.integrationId,
+      projectId: target.projectId,
+      services: [],
+    };
+    group.services.push({ id: service.id, target });
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 }
 
 /** "Test connection" in the Add service dialog: reads the last hour of logs for unsaved settings. */

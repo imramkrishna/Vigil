@@ -3,9 +3,11 @@ import { listMonitoredServices, listOrgIds } from "@vigil/core";
 import { redisConnection } from "../config/redis";
 import {
   INJESTION_QUEUE,
+  INVESTIGATE_QUEUE,
   MONITOR_QUEUE,
-  type MonitorJobData,
   type IngestionJobData,
+  type InvestigateJobData,
+  type MonitorJobData,
 } from "./types";
 
 export const injestionQueue = new Queue<IngestionJobData>(INJESTION_QUEUE, {
@@ -21,6 +23,17 @@ export const injestionQueue = new Queue<IngestionJobData>(INJESTION_QUEUE, {
 
 export const monitorQueue = new Queue<MonitorJobData>(MONITOR_QUEUE, {
   connection: redisConnection,
+});
+
+/** Automatic incidents' investigations. Add jobs with `jobId: incidentId`, so one incident is never investigated twice. */
+export const investigateQueue = new Queue<InvestigateJobData>(INVESTIGATE_QUEUE, {
+  connection: redisConnection,
+  defaultJobOptions: {
+    attempts: 2,
+    backoff: { type: "exponential", delay: 30_000 },
+    removeOnComplete: 100,
+    removeOnFail: 500,
+  },
 });
 
 /** One schedule per org, stored in Redis under this ID. */
