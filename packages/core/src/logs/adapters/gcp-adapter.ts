@@ -40,6 +40,27 @@ const LEVEL_TO_SEVERITY: Record<LogLevel, string> = {
   fatal: "CRITICAL",
 };
 
+/**
+ * How Vigil spots an error in a line that has no severity, such as plain-text `console.error`
+ * output on Cloud Run: error words like "Error:", "TypeError", "Exception", "panic" or
+ * "out of memory". Written so it works both as a JavaScript and a Cloud Logging (RE2) regex.
+ */
+const ERROR_TEXT_PATTERN =
+  "(error|exception)([^a-z_]|$)|(^|[^a-z])(fatal|panic|uncaught|unhandled)([^a-z]|$)|out of memory|memory limit|called exit";
+const ERROR_TEXT = new RegExp(ERROR_TEXT_PATTERN, "i");
+
+/**
+ * Lines with no severity whose text reads like an error. Indented lines are left out: they are
+ * stack-trace lines ("    at …"), so one exception counts once, not once per stack frame.
+ */
+const NO_SEVERITY_ERROR_FILTER =
+  `(severity=DEFAULT AND NOT textPayload=~"^[[:space:]]" AND ` +
+  `(textPayload=~"(?i)(${ERROR_TEXT_PATTERN})" OR jsonPayload.message=~"(?i)(${ERROR_TEXT_PATTERN})"))`;
+
+/** Every line Vigil counts as an error: the same rules `levelOf` applies to a single line. */
+const ERROR_FILTER = `(severity>=ERROR OR httpRequest.status>=500 OR ${NO_SEVERITY_ERROR_FILTER})`;
+const WARN_FILTER = `(severity>=WARNING OR httpRequest.status>=400 OR ${NO_SEVERITY_ERROR_FILTER})`;
+
 /** Cloud Logging's nine severities → Vigil's five levels. */
 const SEVERITY_TO_LEVEL: Record<string, LogLevel> = {
   DEFAULT: "info",
@@ -329,7 +350,7 @@ function googleErrorMessage(body: string): string {
 
 /**
  * Builds a Logging query: https://cloud.google.com/logging/docs/view/logging-query-language
- * `level` is a minimum, so "error" also matches CRITICAL. `keyword` is searched in text
+ * `level` is a minimum, so "error" also matches CRITICAL (see minimumLevelFilter). `keyword` is searched in text
  * payloads, JSON payloads and request URLs.
  *
  * @example
@@ -346,7 +367,7 @@ function googleErrorMessage(body: string): string {
  * // → one line, wrapped here for reading:
  * //   resource.type="cloud_run_revision" AND resource.labels.service_name="checkout-api"
  * //   AND timestamp>="2026-12-01T10:00:00.000Z" AND timestamp<="2026-12-01T10:05:00.000Z"
- * //   AND severity>=ERROR
+ * //   AND (severity>=ERROR OR httpRequest.status>=500 OR <error-looking line with no severity>)
  * //   AND (textPayload:"timeout" OR jsonPayload:"timeout" OR httpRequest.requestUrl:"timeout")
  */
 function buildFilter(target: PlatformConfig, query: LogQuery): string {
@@ -356,13 +377,23 @@ function buildFilter(target: PlatformConfig, query: LogQuery): string {
     `timestamp<="${query.end.toISOString()}"`,
   ];
   if (query.level) {
-    clauses.push(`severity>=${LEVEL_TO_SEVERITY[query.level]}`);
+    clauses.push(minimumLevelFilter(query.level));
   }
   if (query.keyword) {
     const keyword = quoted(query.keyword);
     clauses.push(`(textPayload:${keyword} OR jsonPayload:${keyword} OR httpRequest.requestUrl:${keyword})`);
   }
   return clauses.join(" AND ");
+}
+
+/**
+ * The filter for "this level or above". Warnings and errors also match failed requests and
+ * error-looking lines with no severity, so a level filter finds what `levelOf` labels.
+ */
+function minimumLevelFilter(level: LogLevel): string {
+  if (level === "error") return ERROR_FILTER;
+  if (level === "warn") return WARN_FILTER;
+  return `severity>=${LEVEL_TO_SEVERITY[level]}`;
 }
 
 /**
@@ -400,7 +431,7 @@ function resourceFilter(target: PlatformConfig): string[] {
 }
 
 /**
- * The log monitor's filter: any of the targets, since `start`, errors only.
+ * The log monitor's filter: any of the targets, since `start`, errors only (see ERROR_FILTER).
  *
  * @example
  * errorLinesFilter([checkoutApi, apiVm], new Date("2026-12-01T10:00:00Z"));
@@ -408,15 +439,12 @@ function resourceFilter(target: PlatformConfig): string[] {
  * //   ((resource.type="cloud_run_revision" AND resource.labels.service_name="checkout-api")
  * //    OR (resource.type="gce_instance" AND labels."compute.googleapis.com/resource_name"="api-vm-01"))
  * //   AND timestamp>="2026-12-01T10:00:00.000Z"
- * //   AND (severity>=ERROR OR httpRequest.status>=500)
+ * //   AND (severity>=ERROR OR httpRequest.status>=500
+ * //        OR (severity=DEFAULT AND <not indented> AND <error words in textPayload or jsonPayload.message>))
  */
 function errorLinesFilter(targets: PlatformConfig[], start: Date): string {
   const anyTarget = targets.map((target) => `(${resourceFilter(target).join(" AND ")})`).join(" OR ");
-  return [
-    `(${anyTarget})`,
-    `timestamp>="${start.toISOString()}"`,
-    "(severity>=ERROR OR httpRequest.status>=500)",
-  ].join(" AND ");
+  return [`(${anyTarget})`, `timestamp>="${start.toISOString()}"`, ERROR_FILTER].join(" AND ");
 }
 
 /**
@@ -499,14 +527,17 @@ function toLogEntry(log: GoogleLog, target: PlatformConfig): LogEntry {
 
 /**
  * The log's level, from its severity. An info log for a failed request is raised:
- * HTTP 5xx → "error", 4xx → "warn".
+ * HTTP 5xx → "error", 4xx → "warn". A log with no severity whose text reads like an
+ * error is raised to "error", so plain-text errors count without the app setting a severity.
  *
  * @example
- * levelOf({ severity: "WARNING" });                            // → "warn"
- * levelOf({ severity: "CRITICAL" });                           // → "fatal"
- * levelOf({ severity: "INFO", httpRequest: { status: 503 } }); // → "error"
- * levelOf({ severity: "INFO", httpRequest: { status: 404 } }); // → "warn"
- * levelOf({});                                                 // → "info"  (no severity = DEFAULT)
+ * levelOf({ severity: "WARNING" });                                   // → "warn"
+ * levelOf({ severity: "CRITICAL" });                                  // → "fatal"
+ * levelOf({ severity: "INFO", httpRequest: { status: 503 } });        // → "error"
+ * levelOf({ severity: "INFO", httpRequest: { status: 404 } });        // → "warn"
+ * levelOf({ textPayload: "Error :  Error: Error in /test route" });   // → "error" (no severity)
+ * levelOf({ textPayload: "    at /workspace/dist/index.js:17:15" });  // → "info"  (a stack-trace line)
+ * levelOf({});                                                        // → "info"  (no severity = DEFAULT)
  */
 function levelOf(log: GoogleLog): LogLevel {
   const level = SEVERITY_TO_LEVEL[log.severity ?? "DEFAULT"] ?? "info";
@@ -514,7 +545,15 @@ function levelOf(log: GoogleLog): LogLevel {
   if (level !== "info") return level;
   if (status >= 500) return "error";
   if (status >= 400) return "warn";
+  if ((log.severity ?? "DEFAULT") === "DEFAULT" && readsLikeError(log)) return "error";
   return "info";
+}
+
+/** Whether a log's first line has error words and isn't indented (see ERROR_TEXT_PATTERN). */
+function readsLikeError(log: GoogleLog): boolean {
+  const message = log.jsonPayload?.message;
+  const text = log.textPayload ?? (typeof message === "string" ? message : "");
+  return !/^\s/.test(text) && ERROR_TEXT.test(text);
 }
 
 /**

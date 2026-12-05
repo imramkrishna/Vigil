@@ -21,11 +21,13 @@ export async function monitorOrg(orgId: string) {
 
   // 2. Error lines from the last 5 minutes: one Cloud Logging call per GCP connection + project
   const linesByService = await readErrorLines(orgId, services);
-
+  console.log(`[Monitor] ${linesByService.size} services with error lines for org ${orgId}: ${[...linesByService.keys()]} keys : ${[...linesByService.values()].flat()} lines`);
   for (const service of services) {
+    console.log(`[Monitor] Checking ${service.name} for signals.`);
     // 3. Check the two rules against the service's lines
+    console.log(`[Monitor] ${linesByService.get(service.id)?.length ?? 0} lines for ${service.name}`);
     const signals = detect(service, linesByService.get(service.id) ?? []);
-
+    console.log(`[Monitor] ${signals.length} signals for ${service.name}:`, signals);
     // 4. One open incident per service: open a new one, or attach to the open one
     for (const signal of signals) {
       const { incident, created } = await openOrAttachIncident(signal);

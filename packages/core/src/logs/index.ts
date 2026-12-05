@@ -76,6 +76,7 @@ export async function readErrorLines(
       const keyJson = await loadServiceAccountKey(orgId, group.integrationId);
       const targets = group.services.map((service) => service.target);
       const lines = await queryGcpErrorLines(keyJson, group.projectId, targets, start);
+      console.log(`[Monitor] Read ${lines.flat()} error lines for project ${group.projectId} (org ${orgId})`);
       group.services.forEach((service, i) => linesByService.set(service.id, lines[i] ?? []));
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);

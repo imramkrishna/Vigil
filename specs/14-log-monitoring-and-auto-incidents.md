@@ -89,7 +89,7 @@ sequenceDiagram
 | Item | Behavior |
 | :--- | :--- |
 | **Schedule** | One BullMQ job scheduler per org that has at least one monitored service, running once a **minute**. The API creates or removes it when monitoring is switched on or off, or when a service is deleted. The worker rebuilds all schedulers when it starts (section 3.2). |
-| **Request** | One `entries:list` call per group. The filter ORs together each service's existing resource clauses (the ones `resourceFilter` builds in `packages/core/src/logs/adapters/gcp-adapter.ts`) and adds `severity>=ERROR OR httpRequest.status>=500`. That's the same "an HTTP 5xx counts as an error" rule `levelOf` applies when it normalizes lines. |
+| **Request** | One `entries:list` call per group. The filter ORs together each service's existing resource clauses (the ones `resourceFilter` builds in `packages/core/src/logs/adapters/gcp-adapter.ts`) and adds Vigil's error filter (`ERROR_FILTER` in the adapter), the same rules `levelOf` applies when it normalizes lines. A line is an error when it has `severity>=ERROR`, or `httpRequest.status>=500`, or **no severity and error words in its text** ("Error:", "TypeError", "Exception", "panic", "out of memory" and similar), unless it's indented. Customers don't have to change how they log: plain-text `console.error` output on Cloud Run has no severity, and still counts. Indented lines are stack-trace frames ("    at …"), so one exception counts once, not once per frame. The agent's log tools and the Evidence Drawer use the same filter for `level: error`. |
 | **Window** | Each call reads the **last 5 minutes**, the rules' window, up to 500 lines. Every run reads the whole window fresh, so nothing is kept between runs, and lines that reach Cloud Logging late are still counted. |
 | **Mapping** | Each line is assigned to its service by its resource labels: `service_name` for Cloud Run, and the `compute.googleapis.com/resource_name` label for VMs. Lines that match no monitored service are dropped. |
 | **Credentials** | The same decrypted service account key `queryServiceLogs` uses. The adapter already caches one auth client per key, so polling doesn't request a new token on every call. |
@@ -106,7 +106,7 @@ The customer routes their error lines to Vigil through Pub/Sub. Vigil then makes
 | :--- | :--- | :--- |
 | 1 | Vigil: Settings → Integrations | An admin turns on **Real-time alerts** for a GCP connection. Vigil generates an ingest token, stores only its SHA-256 hash, and shows the push URL `https://<vigil-api>/api/ingest/gcp-logs/<token>` once. |
 | 2 | Customer project | Create a Pub/Sub topic. |
-| 3 | Customer project | Create a Log Router sink into that topic, with an errors-only filter. Grant the sink's writer identity the Pub/Sub Publisher role on the topic. |
+| 3 | Customer project | Create a Log Router sink into that topic, with Vigil's error filter (section 2.3), so plain-text errors with no severity are pushed too. The wizard fills in the full filter; the command below shortens it. Grant the sink's writer identity the Pub/Sub Publisher role on the topic. |
 | 4 | Customer project | Create a push subscription on the topic that sends to the Vigil URL. |
 | 5 | Vigil | When the first message arrives, the connection shows real-time alerts as connected. |
 
@@ -116,7 +116,7 @@ The connect wizard shows these commands with the customer's values filled in and
 gcloud pubsub topics create vigil-log-alerts --project=PROJECT_ID
 gcloud logging sinks create vigil-log-alerts \
   pubsub.googleapis.com/projects/PROJECT_ID/topics/vigil-log-alerts --project=PROJECT_ID \
-  --log-filter='(resource.type="cloud_run_revision" OR resource.type="gce_instance") AND (severity>=ERROR OR httpRequest.status>=500)'
+  --log-filter='(resource.type="cloud_run_revision" OR resource.type="gce_instance") AND (severity>=ERROR OR httpRequest.status>=500 OR (severity=DEFAULT AND NOT textPayload=~"^[[:space:]]" AND textPayload=~"(?i)(error|exception)([^a-z_]|$)"))'
 gcloud pubsub topics add-iam-policy-binding vigil-log-alerts --project=PROJECT_ID --role=roles/pubsub.publisher \
   --member="$(gcloud logging sinks describe vigil-log-alerts --project=PROJECT_ID --format='value(writerIdentity)')"
 gcloud pubsub subscriptions create vigil-log-alerts-push --project=PROJECT_ID --topic=vigil-log-alerts \
