@@ -53,6 +53,8 @@ export async function runTools(state: VigilStateType): Promise<VigilUpdateType> 
       services: mergeById(state.opsContext.services, collected.services),
       deploys: mergeById(state.opsContext.deploys, collected.deploys),
       logs: mergeById(state.opsContext.logs, collected.logs),
+      // Conversations saved before diffs existed have no `diffs` in their stored state.
+      diffs: mergeById(state.opsContext.diffs ?? [], collected.diffs),
     },
     timeline: [`Called tools: ${toolCalls.map((c) => c.name).join(", ") || "none"}`],
   };

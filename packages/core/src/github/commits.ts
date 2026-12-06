@@ -1,15 +1,5 @@
-import { Octokit } from "@octokit/rest";
-import {
-  getOrgGitHubToken,
-  getServiceByName,
-  listOpsServices,
-} from "./queries";
-
-export function createOctokit(githubToken?: string) {
-  return new Octokit({
-    auth: githubToken || process.env.GITHUB_TOKEN,
-  });
-}
+import { getOrgGitHubToken, getServiceByName, listOpsServices } from "../services";
+import { createOctokit, parseGitHubRepo } from "./client";
 
 export interface GitHubCommitDeploy {
   service: string;
@@ -20,16 +10,6 @@ export interface GitHubCommitDeploy {
   url: string;
   configDiff: Record<string, unknown>;
   status: string;
-}
-
-export function parseGitHubRepo(
-  repoUrl: string
-): { owner: string; repo: string } | null {
-  const match = repoUrl
-    .trim()
-    .match(/(?:github\.com\/|^)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
-  if (!match?.[1] || !match?.[2]) return null;
-  return { owner: match[1], repo: match[2] };
 }
 
 export async function fetchGitHubCommitsForRepo(params: {
@@ -134,32 +114,4 @@ export async function fetchGitHubDeploysForOrg(
         new Date(b.deployedAt).getTime() - new Date(a.deployedAt).getTime()
     )
     .slice(0, limit);
-}
-
-export async function fetchGitHubFileContent(params: {
-  repoUrl: string;
-  filePath: string;
-  branch?: string | null;
-  githubToken?: string;
-}): Promise<string | null> {
-  const parsed = parseGitHubRepo(params.repoUrl);
-  if (!parsed) return null;
-
-  const octokit = createOctokit(params.githubToken);
-
-  try {
-    const { data } = await octokit.rest.repos.getContent({
-      owner: parsed.owner,
-      repo: parsed.repo,
-      path: params.filePath.replace(/^\/+/, ""),
-      ref: params.branch?.trim() || "main",
-    });
-
-    if (!Array.isArray(data) && data.type === "file" && "content" in data) {
-      return Buffer.from(data.content, "base64").toString("utf-8");
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }

@@ -35,6 +35,8 @@ export const OpsContextSchema = z.object({
   services: z.array(z.record(z.string(), z.unknown())).default([]),
   deploys: z.array(z.record(z.string(), z.unknown())).default([]),
   logs: z.array(z.record(z.string(), z.unknown())).default([]),
+  /** Code changes from fetch_code_diff. */
+  diffs: z.array(z.record(z.string(), z.unknown())).default([]),
 });
 
 export const VigilState = new StateSchema({
@@ -68,6 +70,7 @@ export const VigilState = new StateSchema({
     services: [],
     deploys: [],
     logs: [],
+    diffs: [],
   })),
   timeline: new ReducedValue(
     z.array(z.string()).default(() => []),

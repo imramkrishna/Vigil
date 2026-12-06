@@ -5,6 +5,7 @@ export * from "./security";
 export * from "./runbooks";
 export * from "./integrations";
 export * from "./services";
+export * from "./github";
 export * from "./logs";
 export * from "./incidents";
 export * from "./chats";
