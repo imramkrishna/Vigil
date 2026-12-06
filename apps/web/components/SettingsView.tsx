@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CircleCheck, CircleDashed, Cloud, LoaderCircle, User } from "lucide-react";
+import { CircleCheck, CircleDashed, Cloud, LoaderCircle, Triangle, User } from "lucide-react";
 import { GitHubIcon } from "@/components/Icons";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
@@ -10,11 +10,12 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { connectGitHubAccount, type AuthUser } from "@/lib/api";
 import { IntegrationsSettingsPanel } from "./ops/IntegrationsSettingsPanel";
 
-type Section = "profile" | "gcp";
+type Section = "profile" | "gcp" | "vercel";
 
 const SECTIONS = [
   { value: "profile" as const, label: "Profile", icon: User },
   { value: "gcp" as const, label: "Google Cloud", icon: Cloud },
+  { value: "vercel" as const, label: "Vercel", icon: Triangle },
 ];
 
 const ROLE_LABEL: Record<AuthUser["role"], string> = {
@@ -36,7 +37,11 @@ export function SettingsView({ user }: { user: AuthUser }) {
         onChange={setSection}
         className="w-fit"
       />
-      {section === "profile" ? <ProfileSection user={user} /> : <IntegrationsSettingsPanel />}
+      {section === "profile" ? (
+        <ProfileSection user={user} />
+      ) : (
+        <IntegrationsSettingsPanel key={section} provider={section} />
+      )}
     </div>
   );
 }

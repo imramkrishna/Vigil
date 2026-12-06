@@ -155,7 +155,7 @@ export async function upsertOpsService(params: {
   return withOrgContext(params.orgId, async (tx) => {
     if (params.integrationId) {
       const [owned] = await tx
-        .select({ id: orgIntegrations.id })
+        .select({ id: orgIntegrations.id, provider: orgIntegrations.provider })
         .from(orgIntegrations)
         .where(
           and(
@@ -170,17 +170,27 @@ export async function upsertOpsService(params: {
           "Invalid integrationId: integration not found in this organization."
         );
       }
+      const wanted = params.platformConfig.platform === "vercel" ? "vercel" : "gcp";
+      if (owned.provider !== wanted) {
+        throw new InvalidInputError(`This service needs a ${wanted} connection, not a ${owned.provider} one.`);
+      }
     } else if (params.monitoringEnabled) {
-      // Monitoring needs a GCP connection to read logs; with none picked, the org's default is used.
+      // Monitoring needs a connection to read logs; with none picked, the org's default is used.
+      const provider = params.platformConfig.platform === "vercel" ? "vercel" : "gcp";
       const [anyConnection] = await tx
         .select({ id: orgIntegrations.id })
         .from(orgIntegrations)
-        .where(eq(orgIntegrations.orgId, params.orgId))
+        .where(
+          and(
+            eq(orgIntegrations.orgId, params.orgId),
+            eq(orgIntegrations.provider, provider)
+          )
+        )
         .limit(1);
 
       if (!anyConnection) {
         throw new InvalidInputError(
-          "Add a GCP connection in Settings before turning on log monitoring."
+          `Add a ${provider === "vercel" ? "Vercel" : "GCP"} connection in Settings before turning on log monitoring.`
         );
       }
     }

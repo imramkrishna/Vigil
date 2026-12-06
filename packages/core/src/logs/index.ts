@@ -1,4 +1,4 @@
-import type { OpsService, OrgIntegration, PlatformConfig } from "../db";
+import type { IntegrationProvider, OpsService, OrgIntegration, PlatformConfig } from "../db";
 import { InvalidInputError } from "../errors";
 import {
   decryptIntegrationSecret,
@@ -8,11 +8,35 @@ import {
   type PublicOrgIntegration,
 } from "../integrations";
 import { getServiceByName } from "../services";
-import { checkGcpAccess, parseGcpTarget, queryGcpErrorLines, queryGcpLogs } from "./adapters/gcp-adapter";
+import {
+  checkGcpAccess,
+  parseGcpTarget,
+  queryGcpErrorLines,
+  queryGcpLogs,
+  type GcpTarget,
+} from "./adapters/gcp-adapter";
+import {
+  checkVercelAccess,
+  parseVercelTarget,
+  queryVercelErrorLines,
+  queryVercelLogs,
+  type VercelTarget,
+} from "./adapters/vercel-adapter";
 import type { ConnectionTestResult, LogEntry, LogLevel } from "./types";
 
 export * from "./types";
 export { parseGcpTarget } from "./adapters/gcp-adapter";
+export { parseVercelTarget } from "./adapters/vercel-adapter";
+
+/** Validates a service's platform and its settings (GCP or Vercel). */
+export function parsePlatformTarget(platform: unknown, config: unknown): PlatformConfig {
+  return platform === "vercel" ? parseVercelTarget(config) : parseGcpTarget(platform, config);
+}
+
+/** Which kind of connection a platform's logs are read with. */
+export function providerOf(platform: unknown): IntegrationProvider {
+  return platform === "vercel" ? "vercel" : "gcp";
+}
 
 /** With no start time, a query covers the last 5 minutes (a live tail). */
 const TAIL_WINDOW_MS = 5 * 60_000;
@@ -38,7 +62,7 @@ export interface ServiceLogsQuery {
   limit?: number;
 }
 
-/** Reads a registered service's logs from Google Cloud Logging, newest first. */
+/** Reads a registered service's logs (Google Cloud Logging or Vercel), newest first. */
 export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntry[]> {
   const end = query.end ?? new Date();
   const start = query.start ?? new Date(end.getTime() - TAIL_WINDOW_MS);
@@ -47,16 +71,21 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
   }
 
   const service = await findService(query.orgId, query.service);
-  const target = parseGcpTarget(service.platform, service.platformConfig);
-  const keyJson = await loadServiceAccountKey(query.orgId, service.integrationId);
-
-  return queryGcpLogs(keyJson, target, {
+  const target = parsePlatformTarget(service.platform, service.platformConfig);
+  const credential = await loadCredential(query.orgId, service.integrationId, providerOf(target.platform));
+  const logQuery = {
     start,
     end,
     level: query.level,
     keyword: query.keyword?.trim() || undefined,
     limit: clampLimit(query.limit),
-  });
+  };
+
+  if (target.platform === "vercel") {
+    const logs = await queryVercelLogs(credential, target, logQuery);
+    return logs.map((log) => ({ ...log, service: service.name }));
+  }
+  return queryGcpLogs(credential, target, logQuery);
 }
 
 /**
@@ -73,10 +102,19 @@ export async function readErrorLines(
 
   for (const group of groupByConnectionAndProject(services)) {
     try {
-      const keyJson = await loadServiceAccountKey(orgId, group.integrationId);
-      const targets = group.services.map((service) => service.target);
-      const lines = await queryGcpErrorLines(keyJson, group.projectId, targets, start);
-      console.log(`[Monitor] Read ${lines.flat()} error lines for project ${group.projectId} (org ${orgId})`);
+      const credential = await loadCredential(orgId, group.integrationId, group.provider);
+      if (group.provider === "vercel") {
+        // One project per target: read it once and share the lines among its services.
+        const lines = await queryVercelErrorLines(credential, group.services[0]!.target as VercelTarget, start);
+        console.log(`[Monitor] Read ${lines.length} error lines for Vercel project ${group.projectId} (org ${orgId})`);
+        for (const service of group.services) {
+          linesByService.set(service.id, lines.map((line) => ({ ...line, service: service.name })));
+        }
+        continue;
+      }
+      const targets = group.services.map((service) => service.target as GcpTarget);
+      const lines = await queryGcpErrorLines(credential, group.projectId, targets, start);
+      console.log(`[Monitor] Read ${lines.flat().length} error lines for project ${group.projectId} (org ${orgId})`);
       group.services.forEach((service, i) => linesByService.set(service.id, lines[i] ?? []));
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -87,25 +125,28 @@ export async function readErrorLines(
 }
 
 interface ServiceGroup {
-  /** Null uses the org's default GCP connection. */
+  provider: IntegrationProvider;
+  /** Null uses the org's default connection for the provider. */
   integrationId: string | null;
   projectId: string;
-  services: { id: string; target: PlatformConfig }[];
+  services: { id: string; name: string; target: PlatformConfig }[];
 }
 
-/** Services grouped by the GCP connection and project their logs are read with. */
+/** Services grouped by the connection and project their logs are read with. */
 function groupByConnectionAndProject(services: OpsService[]): ServiceGroup[] {
   const groups = new Map<string, ServiceGroup>();
   for (const service of services) {
     if (!service.platformConfig) continue; // saved before logs were set up
-    const target = parseGcpTarget(service.platform, service.platformConfig);
-    const key = `${service.integrationId ?? "default"}/${target.projectId}`;
+    const target = parsePlatformTarget(service.platform, service.platformConfig);
+    const provider = providerOf(target.platform);
+    const key = `${provider}/${service.integrationId ?? "default"}/${target.projectId}`;
     const group = groups.get(key) ?? {
+      provider,
       integrationId: service.integrationId,
       projectId: target.projectId,
       services: [],
     };
-    group.services.push({ id: service.id, target });
+    group.services.push({ id: service.id, name: service.name, target });
     groups.set(key, group);
   }
   return [...groups.values()];
@@ -118,10 +159,14 @@ export async function testServiceConnection(
   target: PlatformConfig
 ): Promise<ConnectionTestResult> {
   return toTestResult(async () => {
-    const keyJson = await loadServiceAccountKey(orgId, integrationId);
+    const credential = await loadCredential(orgId, integrationId, providerOf(target.platform));
+    if (target.platform === "vercel") {
+      const name = await checkVercelAccess(credential, target.projectId);
+      return `Connected to Vercel project "${name}".`;
+    }
     const end = new Date();
     const start = new Date(end.getTime() - 60 * 60_000);
-    const logs = await queryGcpLogs(keyJson, target, { start, end, limit: 1 });
+    const logs = await queryGcpLogs(credential, target, { start, end, limit: 1 });
 
     if (logs.length > 0) return "Connected. Found recent logs for this service.";
     const fields = target.platform === "cloud_run" ? "service name and region" : "instance name and zone";
@@ -129,18 +174,22 @@ export async function testServiceConnection(
   });
 }
 
-/** "Test" on a saved GCP connection: checks its key can read logs in its project, and records the result. */
+/** "Test" on a saved connection: checks its key or token works for its project, and records the result. */
 export async function testIntegrationConnection(
   orgId: string,
   integrationId: string
 ): Promise<{ result: ConnectionTestResult; integration: PublicOrgIntegration | null }> {
   const row = await getOrgIntegrationWithSecret(orgId, integrationId);
   if (!row) {
-    return { result: { ok: false, message: "GCP connection not found." }, integration: null };
+    return { result: { ok: false, message: "Connection not found." }, integration: null };
   }
 
   const projectId = String(row.publicConfig.projectId ?? "");
   const result = await toTestResult(async () => {
+    if (row.provider === "vercel") {
+      const name = await checkVercelAccess(requireKey(row), projectId);
+      return `Connected. The token can access Vercel project "${name}".`;
+    }
     await checkGcpAccess(requireKey(row), projectId);
     return `Connected. The key can read logs in project "${projectId}".`;
   });
@@ -169,25 +218,41 @@ async function findService(orgId: string, name: string) {
   );
 }
 
-/** The decrypted key of the service's GCP connection, or of the org's default one. */
-async function loadServiceAccountKey(orgId: string, integrationId: string | null): Promise<string> {
+/**
+ * The decrypted key or token of the service's connection, or of the org's default one for the
+ * provider. A connection of another provider (a GCP key on a Vercel service) is refused.
+ */
+async function loadCredential(
+  orgId: string,
+  integrationId: string | null,
+  provider: IntegrationProvider
+): Promise<string> {
   const integration = integrationId
     ? await getOrgIntegrationWithSecret(orgId, integrationId)
-    : await findDefaultOrgIntegration(orgId);
+    : await findDefaultOrgIntegration(orgId, provider);
   if (!integration) {
-    throw new InvalidInputError("No GCP connection found. Add a service account key in Settings → Integrations.");
+    throw new InvalidInputError(
+      provider === "vercel"
+        ? "No Vercel connection found. Add a project ID and access token in Settings → Integrations."
+        : "No GCP connection found. Add a service account key in Settings → Integrations."
+    );
+  }
+  if (integration.provider !== provider) {
+    throw new InvalidInputError(
+      `Connection "${integration.name}" is a ${integration.provider} connection, but this service needs a ${provider} one.`
+    );
   }
   return requireKey(integration);
 }
 
 function requireKey(integration: OrgIntegration): string {
-  const key = decryptIntegrationSecret(integration);
-  if (!key) {
+  const secret = decryptIntegrationSecret(integration);
+  if (!secret) {
     throw new InvalidInputError(
-      `GCP connection "${integration.name}" has no service account key. Delete it and add it again with a JSON key.`
+      `Connection "${integration.name}" has no ${integration.provider === "vercel" ? "access token" : "service account key"}. Update it in Settings → Integrations.`
     );
   }
-  return key;
+  return secret;
 }
 
 /** Runs a check; its return value is the success message, and a thrown error the failure message. */

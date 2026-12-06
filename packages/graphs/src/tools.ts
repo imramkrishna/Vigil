@@ -184,7 +184,7 @@ export function createVigilTools(orgId: string) {
     {
       name: "get_logs_by_timestamp",
       description:
-        "Query a service's logs within an exact ISO-8601 [startTime, endTime] window (e.g., 5 minutes before to 15 minutes after a deploy). Reads Cloud Run and GCP VM logs from Google Cloud Logging.",
+        "Query a service's logs within an exact ISO-8601 [startTime, endTime] window (e.g., 5 minutes before to 15 minutes after a deploy). Reads Cloud Run and GCP VM logs from Google Cloud Logging, and Vercel runtime logs.",
       schema: z.object({
         service: serviceParam,
         startTime: z.string().min(1).describe("ISO-8601 start timestamp"),

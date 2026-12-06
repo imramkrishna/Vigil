@@ -9,11 +9,13 @@ import {
   listOpsServices,
   listOrgIntegrations,
   LOG_LEVELS,
-  parseGcpTarget,
+  parsePlatformTarget,
   queryServiceLogs,
   testIntegrationConnection,
   testServiceConnection,
+  updateOrgIntegration,
   upsertOpsService,
+  type IntegrationProvider,
   type LogLevel,
 } from "@vigil/core";
 import { syncMonitoring } from "@vigil/worker/queue";
@@ -35,7 +37,7 @@ export async function listServicesController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/services — Create or update a service and where its logs live in GCP
+// POST /api/ops/services — Create or update a service and where its logs live (GCP or Vercel)
 export async function upsertServiceController(req: Request, res: Response) {
   try {
     const { orgId } = req.auth!;
@@ -64,7 +66,7 @@ export async function upsertServiceController(req: Request, res: Response) {
       slackChannel: body.slackChannel,
       repoUrl: body.repoUrl,
       githubBranch: body.githubBranch,
-      platformConfig: parseGcpTarget(body.platform, body.platformConfig),
+      platformConfig: parsePlatformTarget(body.platform, body.platformConfig),
       monitoringEnabled: body.monitoringEnabled === true,
     });
     await syncMonitoring(orgId);
@@ -104,7 +106,7 @@ export async function testServiceLogsController(req: Request, res: Response) {
       platformConfig?: Record<string, unknown>;
       integrationId?: string | null;
     };
-    const target = parseGcpTarget(platform, platformConfig);
+    const target = parsePlatformTarget(platform, platformConfig);
     res.json(await testServiceConnection(orgId, integrationId || null, target));
   } catch (error) {
     sendError(res, error, "Connection test failed");
@@ -139,7 +141,7 @@ export async function getLogsController(req: Request, res: Response) {
   }
 }
 
-// GET /api/ops/integrations — List the org's GCP connections (keys are never returned)
+// GET /api/ops/integrations — List the org's connections (keys and tokens are never returned)
 export async function listIntegrationsController(req: Request, res: Response) {
   try {
     const { orgId } = req.auth!;
@@ -150,30 +152,78 @@ export async function listIntegrationsController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/integrations — Save a GCP service account key (admin/lead only), then test it
+// POST /api/ops/integrations — Save a GCP service account key or a Vercel access token
+// (admin/lead only), then test it. Body: { provider?: "gcp" | "vercel", name, projectId,
+// serviceAccountKey (gcp) | accessToken (vercel) }
 export async function createIntegrationController(req: Request, res: Response) {
   try {
     const { orgId, userId } = req.auth!;
-    const { name, projectId, serviceAccountKey } = req.body as {
+    const body = req.body as {
+      provider?: string;
       name?: string;
       projectId?: string;
       serviceAccountKey?: string;
+      accessToken?: string;
     };
-    if (!name?.trim() || !projectId?.trim() || !serviceAccountKey?.trim()) {
-      throw new InvalidInputError("Name, project ID and service account key are required.");
+    const provider: IntegrationProvider = body.provider === "vercel" ? "vercel" : "gcp";
+    if (body.provider && body.provider !== "gcp" && body.provider !== "vercel") {
+      throw new InvalidInputError('Provider must be "gcp" or "vercel".');
+    }
+    const secret = provider === "vercel" ? body.accessToken : body.serviceAccountKey;
+    if (!body.name?.trim() || !body.projectId?.trim() || !secret?.trim()) {
+      throw new InvalidInputError(
+        provider === "vercel"
+          ? "Name, project ID and access token are required."
+          : "Name, project ID and service account key are required."
+      );
     }
 
     const created = await createOrgIntegration({
       orgId,
       createdBy: userId,
-      name,
-      projectId,
-      serviceAccountKey,
+      provider,
+      name: body.name,
+      projectId: body.projectId,
+      secret,
     });
     const { result, integration } = await testIntegrationConnection(orgId, created.id);
     res.status(201).json({ integration: integration ?? created, testResult: result });
   } catch (error) {
-    sendError(res, error, "Failed to save the GCP connection");
+    sendError(res, error, "Failed to save the connection");
+  }
+}
+
+// PATCH /api/ops/integrations/:id — Rename a connection, change its project ID, or replace its
+// access token / service account key (admin/lead only), then re-test it.
+export async function updateIntegrationController(req: Request, res: Response) {
+  try {
+    const { orgId } = req.auth!;
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      throw new InvalidInputError("Integration ID is required.");
+    }
+    const body = req.body as {
+      name?: string;
+      projectId?: string;
+      serviceAccountKey?: string;
+      accessToken?: string;
+    };
+
+    const updated = await updateOrgIntegration({
+      orgId,
+      integrationId: id,
+      name: body.name,
+      projectId: body.projectId,
+      secret: body.accessToken || body.serviceAccountKey,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Integration not found." });
+      return;
+    }
+    const { result, integration } = await testIntegrationConnection(orgId, id);
+    res.json({ integration: integration ?? updated, testResult: result });
+  } catch (error) {
+    sendError(res, error, "Failed to update the connection");
   }
 }
 

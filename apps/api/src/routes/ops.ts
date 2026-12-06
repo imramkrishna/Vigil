@@ -9,6 +9,7 @@ import {
   listServicesController,
   testIntegrationController,
   testServiceLogsController,
+  updateIntegrationController,
   upsertServiceController,
 } from "../controllers";
 import { requireAuth, requireRole } from "../middleware/require-auth";
@@ -43,6 +44,12 @@ opsRouter.post(
   requireAuth,
   requireRole("admin", "lead"),
   createIntegrationController
+);
+opsRouter.patch(
+  "/integrations/:id",
+  requireAuth,
+  requireRole("admin", "lead"),
+  updateIntegrationController
 );
 opsRouter.post(
   "/integrations/:id/test",

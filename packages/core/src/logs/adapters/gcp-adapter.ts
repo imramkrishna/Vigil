@@ -23,6 +23,9 @@ import type { PlatformConfig } from "../../db";
 import { InvalidInputError } from "../../errors";
 import type { LogEntry, LogLevel, LogQuery } from "../types";
 
+/** A service's settings on Google Cloud (everything but Vercel). */
+export type GcpTarget = Exclude<PlatformConfig, { platform: "vercel" }>;
+
 const LIST_LOGS_URL = "https://logging.googleapis.com/v2/entries:list";
 const LOGGING_READ_SCOPE = "https://www.googleapis.com/auth/logging.read";
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -125,7 +128,7 @@ interface HttpRequest {
  */
 export async function queryGcpLogs(
   keyJson: string,
-  target: PlatformConfig,
+  target: GcpTarget,
   query: LogQuery
 ): Promise<LogEntry[]> {
   const filter = buildFilter(target, query);
@@ -148,7 +151,7 @@ export async function queryGcpLogs(
 export async function queryGcpErrorLines(
   keyJson: string,
   projectId: string,
-  targets: PlatformConfig[],
+  targets: GcpTarget[],
   start: Date
 ): Promise<LogEntry[][]> {
   const filter = errorLinesFilter(targets, start);
@@ -216,7 +219,7 @@ export function parseServiceAccountKey(keyJson: string): ServiceAccountKey {
  * parseGcpTarget("gcp_vm", { projectId: "my-proj" }); // throws: VM instance name is required
  * parseGcpTarget("aws", {});                          // throws: platform must be "cloud_run" or "gcp_vm"
  */
-export function parseGcpTarget(platform: unknown, config: unknown): PlatformConfig {
+export function parseGcpTarget(platform: unknown, config: unknown): GcpTarget {
   if (platform !== "cloud_run" && platform !== "gcp_vm") {
     throw new InvalidInputError('Platform must be "cloud_run" or "gcp_vm".');
   }
@@ -370,7 +373,7 @@ function googleErrorMessage(body: string): string {
  * //   AND (severity>=ERROR OR httpRequest.status>=500 OR <error-looking line with no severity>)
  * //   AND (textPayload:"timeout" OR jsonPayload:"timeout" OR httpRequest.requestUrl:"timeout")
  */
-function buildFilter(target: PlatformConfig, query: LogQuery): string {
+function buildFilter(target: GcpTarget, query: LogQuery): string {
   const clauses = [
     ...resourceFilter(target),
     `timestamp>="${query.start.toISOString()}"`,
@@ -412,7 +415,7 @@ function minimumLevelFilter(level: LogLevel): string {
  * //    'labels."compute.googleapis.com/resource_name"="api-vm-01"',
  * //    'resource.labels.zone="us-central1-a"']
  */
-function resourceFilter(target: PlatformConfig): string[] {
+function resourceFilter(target: GcpTarget): string[] {
   if (target.platform === "cloud_run") {
     const clauses = [
       'resource.type="cloud_run_revision"',
@@ -442,7 +445,7 @@ function resourceFilter(target: PlatformConfig): string[] {
  * //   AND (severity>=ERROR OR httpRequest.status>=500
  * //        OR (severity=DEFAULT AND <not indented> AND <error words in textPayload or jsonPayload.message>))
  */
-function errorLinesFilter(targets: PlatformConfig[], start: Date): string {
+function errorLinesFilter(targets: GcpTarget[], start: Date): string {
   const anyTarget = targets.map((target) => `(${resourceFilter(target).join(" AND ")})`).join(" OR ");
   return [`(${anyTarget})`, `timestamp>="${start.toISOString()}"`, ERROR_FILTER].join(" AND ");
 }
@@ -451,7 +454,7 @@ function errorLinesFilter(targets: PlatformConfig[], start: Date): string {
  * Whether a log came from this Cloud Run service or VM: the same checks as `resourceFilter`,
  * made on a log that has already been read.
  */
-function isFromTarget(log: GoogleLog, target: PlatformConfig): boolean {
+function isFromTarget(log: GoogleLog, target: GcpTarget): boolean {
   const resource = log.resource?.labels ?? {};
   if (target.platform === "cloud_run") {
     return (
@@ -512,7 +515,7 @@ function quoted(value: string): string {
  * //     },
  * //   }
  */
-function toLogEntry(log: GoogleLog, target: PlatformConfig): LogEntry {
+function toLogEntry(log: GoogleLog, target: GcpTarget): LogEntry {
   return {
     id: log.insertId ?? randomUUID(),
     timestamp: log.timestamp ?? log.receiveTimestamp ?? new Date().toISOString(),

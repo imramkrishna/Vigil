@@ -265,22 +265,33 @@ export async function listDeploys(): Promise<DeployRow[]> {
   return res.deploys ?? [];
 }
 
-// ─── GCP connections ─────────────────────────────────────────────────
+// ─── Connections (GCP, Vercel) ─────────────────────────────────────────────────
 
 export async function listIntegrations(): Promise<OrgIntegrationRow[]> {
   const res = await apiFetch<{ integrations: OrgIntegrationRow[] }>("/api/ops/integrations");
   return res.integrations ?? [];
 }
 
-/** Saves a GCP service account key, then tests it. */
-export function createIntegration(payload: {
-  name: string;
-  projectId: string;
-  serviceAccountKey: string;
-}) {
+/** Saves a GCP service account key or a Vercel access token, then tests it. */
+export function createIntegration(
+  payload:
+    | { provider: "gcp"; name: string; projectId: string; serviceAccountKey: string }
+    | { provider: "vercel"; name: string; projectId: string; accessToken: string }
+) {
   return post<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
     "/api/ops/integrations",
     payload
+  );
+}
+
+/** Renames a connection, changes its project, or replaces its token/key; then re-tests it. */
+export function updateIntegration(
+  id: string,
+  payload: { name?: string; projectId?: string; accessToken?: string; serviceAccountKey?: string }
+) {
+  return apiFetch<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
+    `/api/ops/integrations/${id}`,
+    { method: "PATCH", body: JSON.stringify(payload) }
   );
 }
 

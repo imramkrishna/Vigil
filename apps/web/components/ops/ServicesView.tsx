@@ -12,6 +12,7 @@ import {
   SearchX,
   Server,
   Trash2,
+  Triangle,
   TriangleAlert,
   Users,
 } from "lucide-react";
@@ -43,6 +44,15 @@ function runtimeOf(config: PlatformConfig | null) {
       label: "Compute Engine VM",
       resource: config.instanceName,
       location: config.zone,
+      projectId: config.projectId,
+    };
+  }
+  if (config?.platform === "vercel") {
+    return {
+      icon: Triangle,
+      label: "Vercel",
+      resource: "Production",
+      location: undefined,
       projectId: config.projectId,
     };
   }

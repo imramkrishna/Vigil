@@ -12,10 +12,10 @@ import {
 import { orgIntegrations } from "./integrations";
 import { orgs } from "./tenancy";
 
-export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm"] as const;
+export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm", "vercel"] as const;
 export type DeploymentPlatform = (typeof DEPLOYMENT_PLATFORMS)[number];
 
-/** Where a service's logs live in Google Cloud Logging. */
+/** Where a service's logs live: Google Cloud Logging, or a Vercel project. */
 export type PlatformConfig =
   | {
       platform: "cloud_run";
@@ -28,6 +28,10 @@ export type PlatformConfig =
       projectId: string;
       instanceName: string;
       zone?: string;
+    }
+  | {
+      platform: "vercel";
+      projectId: string;
     };
 
 export const opsServices = pgTable(

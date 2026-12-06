@@ -7,6 +7,9 @@ import {
   CircleX,
   Clock,
   Cloud,
+  KeyRound,
+  Pencil,
+  Triangle,
   FileKey,
   FileUp,
   LoaderCircle,
@@ -26,17 +29,48 @@ import {
   deleteIntegration,
   listIntegrations,
   testIntegration,
+  updateIntegration,
 } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/format";
-import type { IntegrationStatus, OrgIntegrationRow } from "@/types/vigil";
+import type { IntegrationProvider, IntegrationStatus, OrgIntegrationRow } from "@/types/vigil";
 
-const SETUP_STEPS = [
-  "Create a service account in the project that runs your services.",
-  "Grant it the Logs Viewer role (roles/logging.viewer).",
-  "Create a JSON key for it and add it below.",
-];
+const PROVIDERS = {
+  gcp: {
+    title: "Connect Google Cloud",
+    description: "Vigil reads Cloud Run and VM logs with a read-only service account key.",
+    icon: Cloud,
+    emptyTitle: "No GCP connection yet",
+    emptyDescription: "Add one above so Vigil can read your Cloud Run and VM logs.",
+    namePlaceholder: "GCP Production",
+    projectPlaceholder: "my-gcp-project",
+    projectLabel: "Project ID",
+    secretLabel: "Service account key",
+    steps: [
+      "Create a service account in the project that runs your services.",
+      "Grant it the Logs Viewer role (roles/logging.viewer).",
+      "Create a JSON key for it and add it below.",
+    ],
+  },
+  vercel: {
+    title: "Connect Vercel",
+    description: "Vigil reads a project's production runtime logs with a Vercel access token.",
+    icon: Triangle,
+    emptyTitle: "No Vercel connection yet",
+    emptyDescription: "Add a project ID and access token above so Vigil can read your Vercel logs.",
+    namePlaceholder: "Vercel Production",
+    projectPlaceholder: "prj_XXXXXXXXXXXXXXXXXXXX",
+    projectLabel: "Project ID",
+    secretLabel: "Access token",
+    steps: [
+      "In Vercel, open Account Settings → Tokens and create an access token (scoped to the team that owns the project).",
+      "Copy the project's ID from Project Settings → General.",
+      "Add both below. You can replace the token later without recreating the connection.",
+    ],
+  },
+} satisfies Record<IntegrationProvider, object>;
 
-const EMPTY_FORM = { name: "", projectId: "", serviceAccountKey: "" };
+const EMPTY_FORM = { name: "", projectId: "", secret: "" };
+const EMPTY_EDIT = { name: "", projectId: "", secret: "" };
 
 type NoticeState = { tone: "success" | "error"; text: string } | null;
 
@@ -50,8 +84,14 @@ function projectIdFromKey(json: string): string {
   }
 }
 
-export function IntegrationsSettingsPanel() {
-  const [integrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
+export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationProvider }) {
+  const copy = PROVIDERS[provider];
+  const isVercel = provider === "vercel";
+  const [allIntegrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
+  const integrations = allIntegrations.filter((item) => item.provider === provider);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [edit, setEdit] = useState(EMPTY_EDIT);
+  const [updating, setUpdating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(EMPTY_FORM);
   const [keyFileName, setKeyFileName] = useState<string | null>(null);
@@ -91,7 +131,7 @@ export function IntegrationsSettingsPanel() {
     const text = await file.text();
     setForm((f) => ({
       ...f,
-      serviceAccountKey: text,
+      secret: text,
       projectId: f.projectId || projectIdFromKey(text),
     }));
     setKeyFileName(file.name);
@@ -109,11 +149,13 @@ export function IntegrationsSettingsPanel() {
     setSaving(true);
     setNotice(null);
     try {
-      const { integration, testResult } = await createIntegration({
-        name: form.name.trim(),
-        projectId: form.projectId.trim(),
-        serviceAccountKey: form.serviceAccountKey.trim(),
-      });
+      const base = { name: form.name.trim(), projectId: form.projectId.trim() };
+      const secret = form.secret.trim();
+      const { integration, testResult } = await createIntegration(
+        isVercel
+          ? { provider: "vercel", ...base, accessToken: secret }
+          : { provider: "gcp", ...base, serviceAccountKey: secret }
+      );
       setIntegrations((prev) => [integration, ...prev]);
       setForm(EMPTY_FORM);
       setKeyFileName(null);
@@ -126,6 +168,37 @@ export function IntegrationsSettingsPanel() {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't save the connection." });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const startEdit = (item: OrgIntegrationRow) => {
+    setEditingId(item.id);
+    setEdit({ name: item.name, projectId: item.publicConfig.projectId ?? "", secret: "" });
+    setConfirmDeleteId(null);
+  };
+
+  const handleUpdate = async (item: OrgIntegrationRow) => {
+    setUpdating(true);
+    setNotice(null);
+    try {
+      const secret = edit.secret.trim();
+      const { integration, testResult } = await updateIntegration(item.id, {
+        name: edit.name.trim() !== item.name ? edit.name.trim() : undefined,
+        projectId: edit.projectId.trim() !== item.publicConfig.projectId ? edit.projectId.trim() : undefined,
+        ...(secret ? (isVercel ? { accessToken: secret } : { serviceAccountKey: secret }) : {}),
+      });
+      setIntegrations((prev) => prev.map((row) => (row.id === item.id ? integration : row)));
+      setEditingId(null);
+      setEdit(EMPTY_EDIT);
+      setNotice(
+        testResult.ok
+          ? { tone: "success", text: `Updated "${integration.name}". ${testResult.message}` }
+          : { tone: "error", text: `Updated "${integration.name}", but the test failed: ${testResult.message}` }
+      );
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't update the connection." });
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -157,7 +230,7 @@ export function IntegrationsSettingsPanel() {
   };
 
   const canSave =
-    !saving && form.name.trim() && form.projectId.trim() && form.serviceAccountKey.trim();
+    !saving && form.name.trim() && form.projectId.trim() && form.secret.trim();
 
   return (
     <div className="space-y-5">
@@ -168,12 +241,12 @@ export function IntegrationsSettingsPanel() {
       )}
 
       <Card
-        title="Connect Google Cloud"
-        description="Vigil reads Cloud Run and VM logs with a read-only service account key."
-        icon={Cloud}
+        title={copy.title}
+        description={copy.description}
+        icon={copy.icon}
       >
         <ol className="mb-5 space-y-2 rounded-xl border border-line bg-field p-4">
-          {SETUP_STEPS.map((step, i) => (
+          {copy.steps.map((step, i) => (
             <li key={step} className="flex gap-3 text-[13px] text-muted">
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/[0.07] font-mono text-[11px] text-fg">
                 {i + 1}
@@ -185,34 +258,54 @@ export function IntegrationsSettingsPanel() {
 
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Connection name" htmlFor="gcp-name">
+            <Field label="Connection name" htmlFor="conn-name">
               <TextInput
-                id="gcp-name"
+                id="conn-name"
                 icon={Tag}
                 required
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                placeholder="GCP Production"
+                placeholder={copy.namePlaceholder}
               />
             </Field>
-            <Field label="Project ID" htmlFor="gcp-project" hint="Filled in from the key file.">
+            <Field
+              label={copy.projectLabel}
+              htmlFor="conn-project"
+              hint={isVercel ? undefined : "Filled in from the key file."}
+            >
               <TextInput
-                id="gcp-project"
+                id="conn-project"
                 icon={Boxes}
                 required
                 value={form.projectId}
                 onChange={(e) => setForm((f) => ({ ...f, projectId: e.target.value }))}
-                placeholder="my-gcp-project"
-                aria-describedby="gcp-project-hint"
+                placeholder={copy.projectPlaceholder}
+                aria-describedby={isVercel ? undefined : "conn-project-hint"}
               />
             </Field>
           </div>
 
           <Field
-            label="Service account key"
-            htmlFor="gcp-key"
+            label={copy.secretLabel}
+            htmlFor="conn-secret"
             hint="Encrypted with AES-256-GCM before it's stored, and never shown again."
           >
+            {isVercel ? (
+            <TextInput
+              id="conn-secret"
+              type="password"
+              icon={KeyRound}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={form.secret}
+              onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
+              placeholder="vcp_…"
+              aria-describedby="conn-secret-hint"
+              className="font-mono"
+            />
+            ) : (
+              <>
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -258,20 +351,22 @@ export function IntegrationsSettingsPanel() {
               />
             </div>
             <TextArea
-              id="gcp-key"
+              id="conn-secret"
               required
               rows={4}
               spellCheck={false}
               autoComplete="off"
-              value={form.serviceAccountKey}
+              value={form.secret}
               onChange={(e) => {
                 setKeyFileName(null);
-                setForm((f) => ({ ...f, serviceAccountKey: e.target.value }));
+                setForm((f) => ({ ...f, secret: e.target.value }));
               }}
               placeholder='{"type": "service_account", "project_id": "…", "private_key": "…"}'
-              aria-describedby="gcp-key-hint"
+              aria-describedby="conn-secret-hint"
               className="font-mono sm:text-[12px]"
             />
+              </>
+            )}
           </Field>
 
           <div className="flex justify-end">
@@ -285,7 +380,7 @@ export function IntegrationsSettingsPanel() {
 
       <Card
         title={`Connections (${integrations.length})`}
-        description="Keys are write-only: the API never returns them."
+        description={`${isVercel ? "Access tokens" : "Keys"} are write-only: the API never returns them.`}
         actions={
           <button type="button" onClick={() => void refresh()} className="btn btn-ghost btn-sm">
             <RefreshCw className="h-3.5 w-3.5" />
@@ -298,9 +393,9 @@ export function IntegrationsSettingsPanel() {
           <VigilLoader variant="section" label="Loading connections…" />
         ) : integrations.length === 0 ? (
           <EmptyState
-            icon={Cloud}
-            title="No GCP connection yet"
-            description="Add one above so Vigil can read your Cloud Run and VM logs."
+            icon={copy.icon}
+            title={copy.emptyTitle}
+            description={copy.emptyDescription}
           />
         ) : (
           <ul className="divide-y divide-line">
@@ -354,6 +449,15 @@ export function IntegrationsSettingsPanel() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => (editingId === item.id ? setEditingId(null) : startEdit(item))}
+                      aria-label={`Edit ${item.name}`}
+                      title={isVercel ? "Edit or change token" : "Edit or replace key"}
+                      className="btn btn-ghost btn-icon btn-sm"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setConfirmDeleteId(item.id)}
                       aria-label={`Delete ${item.name}`}
                       title="Delete"
@@ -362,6 +466,77 @@ export function IntegrationsSettingsPanel() {
                       <Trash className="h-3.5 w-3.5" />
                     </button>
                   </div>
+                )}
+
+                {editingId === item.id && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleUpdate(item);
+                    }}
+                    className="w-full space-y-3 rounded-xl border border-line bg-field p-4"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label="Connection name" htmlFor={`edit-name-${item.id}`}>
+                        <TextInput
+                          id={`edit-name-${item.id}`}
+                          icon={Tag}
+                          required
+                          value={edit.name}
+                          onChange={(e) => setEdit((v) => ({ ...v, name: e.target.value }))}
+                        />
+                      </Field>
+                      <Field label={copy.projectLabel} htmlFor={`edit-project-${item.id}`}>
+                        <TextInput
+                          id={`edit-project-${item.id}`}
+                          icon={Boxes}
+                          required
+                          value={edit.projectId}
+                          onChange={(e) => setEdit((v) => ({ ...v, projectId: e.target.value }))}
+                        />
+                      </Field>
+                    </div>
+                    <Field
+                      label={isVercel ? "New access token" : "New service account key"}
+                      htmlFor={`edit-secret-${item.id}`}
+                      optional
+                      hint="Leave blank to keep the current one."
+                    >
+                      {isVercel ? (
+                        <TextInput
+                          id={`edit-secret-${item.id}`}
+                          type="password"
+                          icon={KeyRound}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={edit.secret}
+                          onChange={(e) => setEdit((v) => ({ ...v, secret: e.target.value }))}
+                          placeholder="vcp_…"
+                          className="font-mono"
+                        />
+                      ) : (
+                        <TextArea
+                          id={`edit-secret-${item.id}`}
+                          rows={3}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={edit.secret}
+                          onChange={(e) => setEdit((v) => ({ ...v, secret: e.target.value }))}
+                          placeholder='{"type": "service_account", …}'
+                          className="font-mono sm:text-[12px]"
+                        />
+                      )}
+                    </Field>
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setEditingId(null)} className="btn btn-ghost btn-sm">
+                        Cancel
+                      </button>
+                      <button type="submit" disabled={updating || !edit.name.trim() || !edit.projectId.trim()} className="btn btn-primary btn-sm">
+                        {updating && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                        {updating ? "Saving and testing…" : "Save and test"}
+                      </button>
+                    </div>
+                  </form>
                 )}
               </li>
             ))}

@@ -14,6 +14,7 @@ import {
   MapPin,
   Plus,
   Server,
+  Triangle,
   Users,
 } from "lucide-react";
 import { GitHubIcon } from "@/components/Icons";
@@ -34,6 +35,7 @@ import type { DeploymentPlatform, OrgIntegrationRow, PlatformConfig } from "@/ty
 const PLATFORMS = [
   { value: "cloud_run" as const, label: "Cloud Run", icon: Cloud },
   { value: "gcp_vm" as const, label: "GCP VM", icon: Server },
+  { value: "vercel" as const, label: "Vercel", icon: Triangle },
 ];
 
 type ConfigKey = "projectId" | "serviceName" | "region" | "instanceName" | "zone";
@@ -58,6 +60,8 @@ const PLATFORM_FIELDS: Record<DeploymentPlatform, ConfigField[]> = {
     { key: "instanceName", label: "Instance name", placeholder: "api-vm-01", icon: Server },
     { key: "zone", label: "Zone", placeholder: "us-central1-a", icon: MapPin, optional: true },
   ],
+  // A Vercel service needs nothing but its connection: the project ID comes from there.
+  vercel: [],
 };
 
 const EMPTY_CONFIG: Record<ConfigKey, string> = {
@@ -86,6 +90,9 @@ function toConfigFields(config: PlatformConfig | null | undefined): Record<Confi
       zone: config.zone ?? "",
     };
   }
+  if (config?.platform === "vercel") {
+    return { ...EMPTY_CONFIG, projectId: config.projectId };
+  }
   return EMPTY_CONFIG;
 }
 
@@ -109,7 +116,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   const [owner, setOwner] = useState(service?.owner ?? "");
   const [slackChannel, setSlackChannel] = useState(service?.slackChannel ?? "");
   const [platform, setPlatform] = useState<DeploymentPlatform>(
-    saved?.platform === "gcp_vm" ? "gcp_vm" : "cloud_run"
+    saved?.platform === "gcp_vm" || saved?.platform === "vercel" ? saved.platform : "cloud_run"
   );
   const [integrationId, setIntegrationId] = useState(service?.integrationId ?? "");
   const [config, setConfig] = useState(() => toConfigFields(saved));
@@ -127,6 +134,15 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   }, []);
 
   const repoSlug = parseRepoSlug(repoUrl);
+  const isVercel = platform === "vercel";
+  const provider = isVercel ? "vercel" : "gcp";
+  const providerLabel = isVercel ? "Vercel" : "GCP";
+  const providerIntegrations = integrations.filter((i) => i.provider === provider);
+  /** The connection a Vercel service uses: the one picked, else the first Vercel connection. */
+  const vercelIntegration = isVercel
+    ? (providerIntegrations.find((i) => i.id === integrationId) ?? providerIntegrations[0])
+    : undefined;
+  const effectiveIntegrationId = isVercel ? (vercelIntegration?.id ?? "") : integrationId;
 
   const handleRepoChange = (value: string) => {
     setRepoUrl(value);
@@ -137,6 +153,11 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   /** The current platform's filled-in fields. */
   const platformConfig = () => {
     const filled: Record<string, string> = {};
+    if (isVercel) {
+      const projectId = vercelIntegration?.publicConfig.projectId ?? config.projectId;
+      if (projectId) filled.projectId = projectId.trim();
+      return filled;
+    }
     for (const { key } of PLATFORM_FIELDS[platform]) {
       const value = config[key].trim();
       if (value) filled[key] = value;
@@ -151,7 +172,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
       setTestResult(
         await testServiceLogs({
           platform,
-          integrationId: integrationId || null,
+          integrationId: effectiveIntegrationId || null,
           platformConfig: platformConfig(),
         })
       );
@@ -172,7 +193,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
     try {
       await registerService({
         name: name.trim(),
-        integrationId: integrationId || null,
+        integrationId: effectiveIntegrationId || null,
         tier,
         owner,
         slackChannel,
@@ -196,7 +217,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
       description={
         service
           ? "Update where this service's logs and code live."
-          : "Link a service to its repository and its Google Cloud logs."
+          : "Link a service to its repository and its Google Cloud or Vercel logs."
       }
       icon={Server}
       size="lg"
@@ -303,25 +324,29 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
             value={platform}
             onChange={(next) => {
               setPlatform(next);
+              setIntegrationId("");
               setTestResult(null);
             }}
           />
 
           <Field
-            label="GCP connection"
+            label={`${providerLabel} connection`}
             htmlFor="svc-integration"
-            hint="Manage connections in Settings → Google Cloud."
+            hint={`Manage connections in Settings → ${isVercel ? "Vercel" : "Google Cloud"}.`}
           >
             <Select
               id="svc-integration"
-              value={integrationId}
+              value={effectiveIntegrationId}
               onChange={(e) => setIntegrationId(e.target.value)}
               aria-describedby="svc-integration-hint"
             >
-              <option value="">
-                {integrations.length > 0 ? "Default connection" : "No GCP connection yet"}
-              </option>
-              {integrations.map((i) => (
+              {!isVercel && (
+                <option value="">
+                  {providerIntegrations.length > 0 ? "Default connection" : "No GCP connection yet"}
+                </option>
+              )}
+              {isVercel && providerIntegrations.length === 0 && <option value="">No Vercel connection yet</option>}
+              {providerIntegrations.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name}
                   {i.publicConfig.projectId ? ` (${i.publicConfig.projectId})` : ""}
@@ -330,7 +355,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
             </Select>
           </Field>
 
-          <div key={platform} className="dash-fade grid gap-4 sm:grid-cols-3">
+          <div key={platform} className={`dash-fade grid gap-4 sm:grid-cols-3 ${isVercel ? "hidden" : ""}`}>
             {PLATFORM_FIELDS[platform].map((field) => (
               <Field key={field.key} label={field.label} htmlFor={`svc-${field.key}`} optional={field.optional}>
                 <TextInput
