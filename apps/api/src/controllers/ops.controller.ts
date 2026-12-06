@@ -5,6 +5,7 @@ import {
   deleteOrgIntegration,
   fetchGitHubDeploysForOrg,
   getRecentDeploys,
+  INTEGRATION_PROVIDERS,
   InvalidInputError,
   listOpsServices,
   listOrgIntegrations,
@@ -37,7 +38,7 @@ export async function listServicesController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/services — Create or update a service and where its logs live (GCP or Vercel)
+// POST /api/ops/services — Create or update a service and where its logs live (GCP, Vercel or Render)
 export async function upsertServiceController(req: Request, res: Response) {
   try {
     const { orgId } = req.auth!;
@@ -152,9 +153,9 @@ export async function listIntegrationsController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/integrations — Save a GCP service account key or a Vercel access token
-// (admin/lead only), then test it. Body: { provider?: "gcp" | "vercel", name, projectId,
-// serviceAccountKey (gcp) | accessToken (vercel) }
+// POST /api/ops/integrations — Save a GCP service account key, or a Vercel access token / Render API key
+// (admin/lead only), then test it. Body: { provider?: "gcp" | "vercel" | "render", name, projectId,
+// serviceAccountKey (gcp) | accessToken (vercel, render) }
 export async function createIntegrationController(req: Request, res: Response) {
   try {
     const { orgId, userId } = req.auth!;
@@ -165,16 +166,16 @@ export async function createIntegrationController(req: Request, res: Response) {
       serviceAccountKey?: string;
       accessToken?: string;
     };
-    const provider: IntegrationProvider = body.provider === "vercel" ? "vercel" : "gcp";
-    if (body.provider && body.provider !== "gcp" && body.provider !== "vercel") {
-      throw new InvalidInputError('Provider must be "gcp" or "vercel".');
+    if (body.provider && !INTEGRATION_PROVIDERS.includes(body.provider as IntegrationProvider)) {
+      throw new InvalidInputError(`Provider must be one of: ${INTEGRATION_PROVIDERS.join(", ")}.`);
     }
-    const secret = provider === "vercel" ? body.accessToken : body.serviceAccountKey;
+    const provider = (body.provider ?? "gcp") as IntegrationProvider;
+    const secret = provider === "gcp" ? body.serviceAccountKey : body.accessToken;
     if (!body.name?.trim() || !body.projectId?.trim() || !secret?.trim()) {
       throw new InvalidInputError(
-        provider === "vercel"
-          ? "Name, project ID and access token are required."
-          : "Name, project ID and service account key are required."
+        provider === "gcp"
+          ? "Name, project ID and service account key are required."
+          : `Name, ${provider === "render" ? "service ID and API key" : "project ID and access token"} are required.`
       );
     }
 

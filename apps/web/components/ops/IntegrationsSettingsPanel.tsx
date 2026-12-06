@@ -9,6 +9,7 @@ import {
   Cloud,
   KeyRound,
   Pencil,
+  Rocket,
   Triangle,
   FileKey,
   FileUp,
@@ -67,6 +68,22 @@ const PROVIDERS = {
       "Add both below. You can replace the token later without recreating the connection.",
     ],
   },
+  render: {
+    title: "Connect Render",
+    description: "Vigil reads a Render service's logs with an API key.",
+    icon: Rocket,
+    emptyTitle: "No Render connection yet",
+    emptyDescription: "Add a service ID and API key above so Vigil can read your Render logs.",
+    namePlaceholder: "Render Production",
+    projectPlaceholder: "srv-XXXXXXXXXXXXXXXXXXXX",
+    projectLabel: "Service ID",
+    secretLabel: "API key",
+    steps: [
+      "In Render, open Account Settings → API Keys and create an API key.",
+      "Open your service and copy its ID (srv-…) from the URL or Settings page.",
+      "Add both below. You can replace the key later without recreating the connection.",
+    ],
+  },
 } satisfies Record<IntegrationProvider, object>;
 
 const EMPTY_FORM = { name: "", projectId: "", secret: "" };
@@ -86,7 +103,7 @@ function projectIdFromKey(json: string): string {
 
 export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationProvider }) {
   const copy = PROVIDERS[provider];
-  const isVercel = provider === "vercel";
+  const isTokenProvider = provider !== "gcp";
   const [allIntegrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
   const integrations = allIntegrations.filter((item) => item.provider === provider);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -152,7 +169,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
       const base = { name: form.name.trim(), projectId: form.projectId.trim() };
       const secret = form.secret.trim();
       const { integration, testResult } = await createIntegration(
-        isVercel
+        isTokenProvider
           ? { provider: "vercel", ...base, accessToken: secret }
           : { provider: "gcp", ...base, serviceAccountKey: secret }
       );
@@ -185,7 +202,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
       const { integration, testResult } = await updateIntegration(item.id, {
         name: edit.name.trim() !== item.name ? edit.name.trim() : undefined,
         projectId: edit.projectId.trim() !== item.publicConfig.projectId ? edit.projectId.trim() : undefined,
-        ...(secret ? (isVercel ? { accessToken: secret } : { serviceAccountKey: secret }) : {}),
+        ...(secret ? (isTokenProvider ? { accessToken: secret } : { serviceAccountKey: secret }) : {}),
       });
       setIntegrations((prev) => prev.map((row) => (row.id === item.id ? integration : row)));
       setEditingId(null);
@@ -271,7 +288,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
             <Field
               label={copy.projectLabel}
               htmlFor="conn-project"
-              hint={isVercel ? undefined : "Filled in from the key file."}
+              hint={isTokenProvider ? undefined : "Filled in from the key file."}
             >
               <TextInput
                 id="conn-project"
@@ -280,7 +297,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
                 value={form.projectId}
                 onChange={(e) => setForm((f) => ({ ...f, projectId: e.target.value }))}
                 placeholder={copy.projectPlaceholder}
-                aria-describedby={isVercel ? undefined : "conn-project-hint"}
+                aria-describedby={isTokenProvider ? undefined : "conn-project-hint"}
               />
             </Field>
           </div>
@@ -290,7 +307,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
             htmlFor="conn-secret"
             hint="Encrypted with AES-256-GCM before it's stored, and never shown again."
           >
-            {isVercel ? (
+            {isTokenProvider ? (
             <TextInput
               id="conn-secret"
               type="password"
@@ -300,7 +317,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
               spellCheck={false}
               value={form.secret}
               onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
-              placeholder="vcp_…"
+              placeholder={provider === "render" ? "rnd_…" : "vcp_…"}
               aria-describedby="conn-secret-hint"
               className="font-mono"
             />
@@ -380,7 +397,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
 
       <Card
         title={`Connections (${integrations.length})`}
-        description={`${isVercel ? "Access tokens" : "Keys"} are write-only: the API never returns them.`}
+        description={`${copy.secretLabel}s are write-only: the API never returns them.`}
         actions={
           <button type="button" onClick={() => void refresh()} className="btn btn-ghost btn-sm">
             <RefreshCw className="h-3.5 w-3.5" />
@@ -451,7 +468,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
                       type="button"
                       onClick={() => (editingId === item.id ? setEditingId(null) : startEdit(item))}
                       aria-label={`Edit ${item.name}`}
-                      title={isVercel ? "Edit or change token" : "Edit or replace key"}
+                      title="Edit or replace credentials"
                       className="btn btn-ghost btn-icon btn-sm"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -497,12 +514,12 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
                       </Field>
                     </div>
                     <Field
-                      label={isVercel ? "New access token" : "New service account key"}
+                      label={`New ${copy.secretLabel.toLowerCase()}`}
                       htmlFor={`edit-secret-${item.id}`}
                       optional
                       hint="Leave blank to keep the current one."
                     >
-                      {isVercel ? (
+                      {isTokenProvider ? (
                         <TextInput
                           id={`edit-secret-${item.id}`}
                           type="password"
@@ -511,7 +528,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
                           spellCheck={false}
                           value={edit.secret}
                           onChange={(e) => setEdit((v) => ({ ...v, secret: e.target.value }))}
-                          placeholder="vcp_…"
+                          placeholder={provider === "render" ? "rnd_…" : "vcp_…"}
                           className="font-mono"
                         />
                       ) : (

@@ -1,4 +1,4 @@
-import type { IntegrationProvider, OpsService, OrgIntegration, PlatformConfig } from "../db";
+import { providerOfPlatform, type IntegrationProvider, type OpsService, OrgIntegration, PlatformConfig } from "../db";
 import { InvalidInputError } from "../errors";
 import {
   decryptIntegrationSecret,
@@ -16,26 +16,74 @@ import {
   type GcpTarget,
 } from "./adapters/gcp-adapter";
 import {
+  checkRenderAccess,
+  parseRenderTarget,
+  queryRenderErrorLines,
+  queryRenderLogs,
+} from "./adapters/render-adapter";
+import {
   checkVercelAccess,
   parseVercelTarget,
   queryVercelErrorLines,
   queryVercelLogs,
-  type VercelTarget,
 } from "./adapters/vercel-adapter";
-import type { ConnectionTestResult, LogEntry, LogLevel } from "./types";
+import type { ConnectionTestResult, LogEntry, LogLevel, LogQuery } from "./types";
+import type { RenderTarget } from "./adapters/render-adapter";
+import type { VercelTarget } from "./adapters/vercel-adapter";
 
 export * from "./types";
 export { parseGcpTarget } from "./adapters/gcp-adapter";
 export { parseVercelTarget } from "./adapters/vercel-adapter";
+export { parseRenderTarget } from "./adapters/render-adapter";
 
-/** Validates a service's platform and its settings (GCP or Vercel). */
+/**
+ * Providers whose logs are read with one token and one resource ID (Vercel, Render). GCP is
+ * different (key file, several platforms), so it has its own branches below. To add another
+ * provider like these, write its adapter and add an entry here.
+ */
+type TokenProvider = Exclude<IntegrationProvider, "gcp">;
+interface TokenAdapter {
+  label: string;
+  /** What the token is called in messages. */
+  credentialName: string;
+  parseTarget(config: unknown): PlatformConfig;
+  queryLogs(token: string, target: PlatformConfig, query: LogQuery): Promise<LogEntry[]>;
+  queryErrorLines(token: string, target: PlatformConfig, start: Date): Promise<LogEntry[]>;
+  /** Throws if the token can't reach the resource; returns the resource's name. */
+  check(token: string, resourceId: string): Promise<string>;
+}
+
+const TOKEN_ADAPTERS: Record<TokenProvider, TokenAdapter> = {
+  vercel: {
+    label: "Vercel",
+    credentialName: "access token",
+    parseTarget: parseVercelTarget,
+    queryLogs: (token, target, query) => queryVercelLogs(token, target as VercelTarget, query),
+    queryErrorLines: (token, target, start) => queryVercelErrorLines(token, target as VercelTarget, start),
+    check: checkVercelAccess,
+  },
+  render: {
+    label: "Render",
+    credentialName: "API key",
+    parseTarget: parseRenderTarget,
+    queryLogs: (token, target, query) => queryRenderLogs(token, target as RenderTarget, query),
+    queryErrorLines: (token, target, start) => queryRenderErrorLines(token, target as RenderTarget, start),
+    check: checkRenderAccess,
+  },
+};
+
+function tokenAdapterOf(provider: IntegrationProvider): TokenAdapter | null {
+  return provider === "gcp" ? null : TOKEN_ADAPTERS[provider];
+}
+
+/** Validates a service's platform and its settings (GCP, Vercel or Render). */
 export function parsePlatformTarget(platform: unknown, config: unknown): PlatformConfig {
-  return platform === "vercel" ? parseVercelTarget(config) : parseGcpTarget(platform, config);
+  return tokenAdapterOf(providerOf(platform))?.parseTarget(config) ?? parseGcpTarget(platform, config);
 }
 
 /** Which kind of connection a platform's logs are read with. */
 export function providerOf(platform: unknown): IntegrationProvider {
-  return platform === "vercel" ? "vercel" : "gcp";
+  return providerOfPlatform(platform);
 }
 
 /** With no start time, a query covers the last 5 minutes (a live tail). */
@@ -62,7 +110,7 @@ export interface ServiceLogsQuery {
   limit?: number;
 }
 
-/** Reads a registered service's logs (Google Cloud Logging or Vercel), newest first. */
+/** Reads a registered service's logs (Google Cloud Logging, Vercel or Render), newest first. */
 export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntry[]> {
   const end = query.end ?? new Date();
   const start = query.start ?? new Date(end.getTime() - TAIL_WINDOW_MS);
@@ -81,11 +129,12 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
     limit: clampLimit(query.limit),
   };
 
-  if (target.platform === "vercel") {
-    const logs = await queryVercelLogs(credential, target, logQuery);
+  const adapter = tokenAdapterOf(providerOf(target.platform));
+  if (adapter) {
+    const logs = await adapter.queryLogs(credential, target, logQuery);
     return logs.map((log) => ({ ...log, service: service.name }));
   }
-  return queryGcpLogs(credential, target, logQuery);
+  return queryGcpLogs(credential, target as GcpTarget, logQuery);
 }
 
 /**
@@ -103,10 +152,11 @@ export async function readErrorLines(
   for (const group of groupByConnectionAndProject(services)) {
     try {
       const credential = await loadCredential(orgId, group.integrationId, group.provider);
-      if (group.provider === "vercel") {
-        // One project per target: read it once and share the lines among its services.
-        const lines = await queryVercelErrorLines(credential, group.services[0]!.target as VercelTarget, start);
-        console.log(`[Monitor] Read ${lines.length} error lines for Vercel project ${group.projectId} (org ${orgId})`);
+      const adapter = tokenAdapterOf(group.provider);
+      if (adapter) {
+        // One resource per target: read it once and share the lines among its services.
+        const lines = await adapter.queryErrorLines(credential, group.services[0]!.target, start);
+        console.log(`[Monitor] Read ${lines.length} error lines for ${adapter.label} ${group.projectId} (org ${orgId})`);
         for (const service of group.services) {
           linesByService.set(service.id, lines.map((line) => ({ ...line, service: service.name })));
         }
@@ -160,13 +210,14 @@ export async function testServiceConnection(
 ): Promise<ConnectionTestResult> {
   return toTestResult(async () => {
     const credential = await loadCredential(orgId, integrationId, providerOf(target.platform));
-    if (target.platform === "vercel") {
-      const name = await checkVercelAccess(credential, target.projectId);
-      return `Connected to Vercel project "${name}".`;
+    const adapter = tokenAdapterOf(providerOf(target.platform));
+    if (adapter) {
+      const name = await adapter.check(credential, target.projectId);
+      return `Connected to ${adapter.label} "${name}".`;
     }
     const end = new Date();
     const start = new Date(end.getTime() - 60 * 60_000);
-    const logs = await queryGcpLogs(credential, target, { start, end, limit: 1 });
+    const logs = await queryGcpLogs(credential, target as GcpTarget, { start, end, limit: 1 });
 
     if (logs.length > 0) return "Connected. Found recent logs for this service.";
     const fields = target.platform === "cloud_run" ? "service name and region" : "instance name and zone";
@@ -186,9 +237,10 @@ export async function testIntegrationConnection(
 
   const projectId = String(row.publicConfig.projectId ?? "");
   const result = await toTestResult(async () => {
-    if (row.provider === "vercel") {
-      const name = await checkVercelAccess(requireKey(row), projectId);
-      return `Connected. The token can access Vercel project "${name}".`;
+    const adapter = tokenAdapterOf(row.provider);
+    if (adapter) {
+      const name = await adapter.check(requireKey(row), projectId);
+      return `Connected. The ${adapter.credentialName} can access ${adapter.label} "${name}".`;
     }
     await checkGcpAccess(requireKey(row), projectId);
     return `Connected. The key can read logs in project "${projectId}".`;
@@ -227,13 +279,14 @@ async function loadCredential(
   integrationId: string | null,
   provider: IntegrationProvider
 ): Promise<string> {
+  const adapter = tokenAdapterOf(provider);
   const integration = integrationId
     ? await getOrgIntegrationWithSecret(orgId, integrationId)
     : await findDefaultOrgIntegration(orgId, provider);
   if (!integration) {
     throw new InvalidInputError(
-      provider === "vercel"
-        ? "No Vercel connection found. Add a project ID and access token in Settings → Integrations."
+      adapter
+        ? `No ${adapter.label} connection found. Add its ID and ${adapter.credentialName} in Settings → Integrations.`
         : "No GCP connection found. Add a service account key in Settings → Integrations."
     );
   }
@@ -249,7 +302,7 @@ function requireKey(integration: OrgIntegration): string {
   const secret = decryptIntegrationSecret(integration);
   if (!secret) {
     throw new InvalidInputError(
-      `Connection "${integration.name}" has no ${integration.provider === "vercel" ? "access token" : "service account key"}. Update it in Settings → Integrations.`
+      `Connection "${integration.name}" has no ${tokenAdapterOf(integration.provider)?.credentialName ?? "service account key"}. Update it in Settings → Integrations.`
     );
   }
   return secret;

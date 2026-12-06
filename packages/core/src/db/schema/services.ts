@@ -12,7 +12,7 @@ import {
 import { orgIntegrations } from "./integrations";
 import { orgs } from "./tenancy";
 
-export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm", "vercel"] as const;
+export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm", "vercel", "render"] as const;
 export type DeploymentPlatform = (typeof DEPLOYMENT_PLATFORMS)[number];
 
 /** Where a service's logs live: Google Cloud Logging, or a Vercel project. */
@@ -32,7 +32,17 @@ export type PlatformConfig =
   | {
       platform: "vercel";
       projectId: string;
+    }
+  | {
+      platform: "render";
+      /** The Render service ID (`srv-…`). Named projectId so every provider's target has one. */
+      projectId: string;
     };
+
+/** Which kind of connection a platform's logs are read with. */
+export function providerOfPlatform(platform: unknown): "gcp" | "vercel" | "render" {
+  return platform === "vercel" || platform === "render" ? platform : "gcp";
+}
 
 export const opsServices = pgTable(
   "ops_services",

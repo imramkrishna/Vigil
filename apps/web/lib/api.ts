@@ -276,7 +276,7 @@ export async function listIntegrations(): Promise<OrgIntegrationRow[]> {
 export function createIntegration(
   payload:
     | { provider: "gcp"; name: string; projectId: string; serviceAccountKey: string }
-    | { provider: "vercel"; name: string; projectId: string; accessToken: string }
+    | { provider: "vercel" | "render"; name: string; projectId: string; accessToken: string }
 ) {
   return post<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
     "/api/ops/integrations",

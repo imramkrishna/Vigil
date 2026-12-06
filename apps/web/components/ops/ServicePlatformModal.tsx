@@ -13,6 +13,7 @@ import {
   LoaderCircle,
   MapPin,
   Plus,
+  Rocket,
   Server,
   Triangle,
   Users,
@@ -36,7 +37,13 @@ const PLATFORMS = [
   { value: "cloud_run" as const, label: "Cloud Run", icon: Cloud },
   { value: "gcp_vm" as const, label: "GCP VM", icon: Server },
   { value: "vercel" as const, label: "Vercel", icon: Triangle },
+  { value: "render" as const, label: "Render", icon: Rocket },
 ];
+
+/** Platforms that need only a connection: its project or service ID comes from there. */
+const CONNECTION_ONLY = ["vercel", "render"];
+const PROVIDER_LABELS = { cloud_run: "GCP", gcp_vm: "GCP", vercel: "Vercel", render: "Render" } as const;
+const SETTINGS_TAB = { cloud_run: "Google Cloud", gcp_vm: "Google Cloud", vercel: "Vercel", render: "Render" } as const;
 
 type ConfigKey = "projectId" | "serviceName" | "region" | "instanceName" | "zone";
 
@@ -60,8 +67,8 @@ const PLATFORM_FIELDS: Record<DeploymentPlatform, ConfigField[]> = {
     { key: "instanceName", label: "Instance name", placeholder: "api-vm-01", icon: Server },
     { key: "zone", label: "Zone", placeholder: "us-central1-a", icon: MapPin, optional: true },
   ],
-  // A Vercel service needs nothing but its connection: the project ID comes from there.
   vercel: [],
+  render: [],
 };
 
 const EMPTY_CONFIG: Record<ConfigKey, string> = {
@@ -90,7 +97,7 @@ function toConfigFields(config: PlatformConfig | null | undefined): Record<Confi
       zone: config.zone ?? "",
     };
   }
-  if (config?.platform === "vercel") {
+  if (config?.platform === "vercel" || config?.platform === "render") {
     return { ...EMPTY_CONFIG, projectId: config.projectId };
   }
   return EMPTY_CONFIG;
@@ -116,7 +123,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   const [owner, setOwner] = useState(service?.owner ?? "");
   const [slackChannel, setSlackChannel] = useState(service?.slackChannel ?? "");
   const [platform, setPlatform] = useState<DeploymentPlatform>(
-    saved?.platform === "gcp_vm" || saved?.platform === "vercel" ? saved.platform : "cloud_run"
+    saved?.platform ? saved.platform : "cloud_run"
   );
   const [integrationId, setIntegrationId] = useState(service?.integrationId ?? "");
   const [config, setConfig] = useState(() => toConfigFields(saved));
@@ -134,15 +141,15 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   }, []);
 
   const repoSlug = parseRepoSlug(repoUrl);
-  const isVercel = platform === "vercel";
-  const provider = isVercel ? "vercel" : "gcp";
-  const providerLabel = isVercel ? "Vercel" : "GCP";
+  const connectionOnly = CONNECTION_ONLY.includes(platform);
+  const provider = platform === "vercel" || platform === "render" ? platform : "gcp";
+  const providerLabel = PROVIDER_LABELS[platform];
   const providerIntegrations = integrations.filter((i) => i.provider === provider);
-  /** The connection a Vercel service uses: the one picked, else the first Vercel connection. */
-  const vercelIntegration = isVercel
+  /** The connection a Vercel/Render service uses: the one picked, else the first of that provider. */
+  const vercelIntegration = connectionOnly
     ? (providerIntegrations.find((i) => i.id === integrationId) ?? providerIntegrations[0])
     : undefined;
-  const effectiveIntegrationId = isVercel ? (vercelIntegration?.id ?? "") : integrationId;
+  const effectiveIntegrationId = connectionOnly ? (vercelIntegration?.id ?? "") : integrationId;
 
   const handleRepoChange = (value: string) => {
     setRepoUrl(value);
@@ -153,7 +160,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
   /** The current platform's filled-in fields. */
   const platformConfig = () => {
     const filled: Record<string, string> = {};
-    if (isVercel) {
+    if (connectionOnly) {
       const projectId = vercelIntegration?.publicConfig.projectId ?? config.projectId;
       if (projectId) filled.projectId = projectId.trim();
       return filled;
@@ -217,7 +224,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
       description={
         service
           ? "Update where this service's logs and code live."
-          : "Link a service to its repository and its Google Cloud or Vercel logs."
+          : "Link a service to its repository and its Google Cloud, Vercel or Render logs."
       }
       icon={Server}
       size="lg"
@@ -332,7 +339,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
           <Field
             label={`${providerLabel} connection`}
             htmlFor="svc-integration"
-            hint={`Manage connections in Settings → ${isVercel ? "Vercel" : "Google Cloud"}.`}
+            hint={`Manage connections in Settings → ${SETTINGS_TAB[platform]}.`}
           >
             <Select
               id="svc-integration"
@@ -340,12 +347,12 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
               onChange={(e) => setIntegrationId(e.target.value)}
               aria-describedby="svc-integration-hint"
             >
-              {!isVercel && (
+              {!connectionOnly && (
                 <option value="">
                   {providerIntegrations.length > 0 ? "Default connection" : "No GCP connection yet"}
                 </option>
               )}
-              {isVercel && providerIntegrations.length === 0 && <option value="">No Vercel connection yet</option>}
+              {connectionOnly && providerIntegrations.length === 0 && <option value="">No {providerLabel} connection yet</option>}
               {providerIntegrations.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name}
@@ -355,7 +362,7 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
             </Select>
           </Field>
 
-          <div key={platform} className={`dash-fade grid gap-4 sm:grid-cols-3 ${isVercel ? "hidden" : ""}`}>
+          <div key={platform} className={`dash-fade grid gap-4 sm:grid-cols-3 ${connectionOnly ? "hidden" : ""}`}>
             {PLATFORM_FIELDS[platform].map((field) => (
               <Field key={field.key} label={field.label} htmlFor={`svc-${field.key}`} optional={field.optional}>
                 <TextInput

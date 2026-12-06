@@ -11,7 +11,7 @@ import {
 import { user } from "./auth";
 import { orgs } from "./tenancy";
 
-export const INTEGRATION_PROVIDERS = ["gcp", "vercel"] as const;
+export const INTEGRATION_PROVIDERS = ["gcp", "vercel", "render"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 export const INTEGRATION_AUTH_METHODS = ["service_account_json", "access_token"] as const;
@@ -32,7 +32,7 @@ export const orgIntegrations = pgTable(
     authMethod: text("auth_method", {
       enum: INTEGRATION_AUTH_METHODS,
     }).notNull(),
-    /** Non-secret metadata: `projectId` (GCP and Vercel) and the GCP key's `clientEmail`. */
+    /** Non-secret metadata: `projectId` (GCP project, Vercel project, or Render service ID) and the GCP key's `clientEmail`. */
     publicConfig: jsonb("public_config")
       .$type<Record<string, unknown>>()
       .notNull()

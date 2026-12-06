@@ -12,6 +12,7 @@ import {
   SearchX,
   Server,
   Trash2,
+  Rocket,
   Triangle,
   TriangleAlert,
   Users,
@@ -52,6 +53,15 @@ function runtimeOf(config: PlatformConfig | null) {
       icon: Triangle,
       label: "Vercel",
       resource: "Production",
+      location: undefined,
+      projectId: config.projectId,
+    };
+  }
+  if (config?.platform === "render") {
+    return {
+      icon: Rocket,
+      label: "Render",
+      resource: "Web service",
       location: undefined,
       projectId: config.projectId,
     };

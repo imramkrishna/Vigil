@@ -9,6 +9,7 @@ import {
   orgIntegrations,
   orgs,
   withOrgContext,
+  providerOfPlatform,
   type PlatformConfig,
 } from "../db";
 import { InvalidInputError } from "../errors";
@@ -140,6 +141,8 @@ export async function listOrgIds(): Promise<string[]> {
   return rows.map((row) => row.id);
 }
 
+const PROVIDER_LABELS = { gcp: "GCP", vercel: "Vercel", render: "Render" } as const;
+
 export async function upsertOpsService(params: {
   orgId: string;
   integrationId: string | null;
@@ -170,13 +173,13 @@ export async function upsertOpsService(params: {
           "Invalid integrationId: integration not found in this organization."
         );
       }
-      const wanted = params.platformConfig.platform === "vercel" ? "vercel" : "gcp";
+      const wanted = providerOfPlatform(params.platformConfig.platform);
       if (owned.provider !== wanted) {
         throw new InvalidInputError(`This service needs a ${wanted} connection, not a ${owned.provider} one.`);
       }
     } else if (params.monitoringEnabled) {
       // Monitoring needs a connection to read logs; with none picked, the org's default is used.
-      const provider = params.platformConfig.platform === "vercel" ? "vercel" : "gcp";
+      const provider = providerOfPlatform(params.platformConfig.platform);
       const [anyConnection] = await tx
         .select({ id: orgIntegrations.id })
         .from(orgIntegrations)
@@ -190,7 +193,7 @@ export async function upsertOpsService(params: {
 
       if (!anyConnection) {
         throw new InvalidInputError(
-          `Add a ${provider === "vercel" ? "Vercel" : "GCP"} connection in Settings before turning on log monitoring.`
+          `Add a ${PROVIDER_LABELS[provider]} connection in Settings before turning on log monitoring.`
         );
       }
     }

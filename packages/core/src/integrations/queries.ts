@@ -9,6 +9,7 @@ import {
   type OrgIntegration,
 } from "../db";
 import { parseServiceAccountKey } from "../logs/adapters/gcp-adapter";
+import { parseRenderToken } from "../logs/adapters/render-adapter";
 import { parseVercelToken } from "../logs/adapters/vercel-adapter";
 import { decryptSecret, encryptSecret } from "../security";
 
@@ -101,8 +102,8 @@ export async function findDefaultOrgIntegration(
 }
 
 /**
- * Saves a connection. GCP: `secret` is the service account JSON key. Vercel: `secret` is the
- * access token. Either way it is validated, then stored encrypted; `projectId` is public metadata.
+ * Saves a connection. GCP: `secret` is the service account JSON key. Vercel/Render: `secret` is the
+ * access token or API key. Either way it is validated, then stored encrypted; `projectId` is public metadata.
  */
 export async function createOrgIntegration(params: {
   orgId: string;
@@ -205,9 +206,9 @@ function prepareCredentials(
   authMethod: IntegrationAuthMethod;
   publicConfig: Record<string, unknown>;
 } {
-  if (provider === "vercel") {
+  if (provider === "vercel" || provider === "render") {
     return {
-      secret: parseVercelToken(secret),
+      secret: provider === "vercel" ? parseVercelToken(secret) : parseRenderToken(secret),
       authMethod: "access_token",
       publicConfig: { projectId: projectId.trim() },
     };
