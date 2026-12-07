@@ -30,3 +30,9 @@ export interface ConnectionTestResult {
   ok: boolean;
   message: string;
 }
+
+/** A saved connection as an adapter sees it: the decrypted secret and the public metadata. */
+export interface Connection {
+  secret: string;
+  publicConfig: Record<string, unknown>;
+}

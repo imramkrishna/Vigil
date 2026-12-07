@@ -7,17 +7,25 @@ import {
   CircleX,
   Clock,
   Cloud,
-  KeyRound,
-  Pencil,
-  Rocket,
-  Triangle,
   FileKey,
   FileUp,
+  Flame,
+  Globe,
+  Hash,
+  KeyRound,
   LoaderCircle,
+  MapPin,
+  Pencil,
   Plus,
   RefreshCw,
+  Rocket,
   Tag,
+  Terminal,
   Trash,
+  Triangle,
+  User,
+  Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
@@ -35,7 +43,39 @@ import {
 import { formatRelativeTime } from "@/lib/format";
 import type { IntegrationProvider, IntegrationStatus, OrgIntegrationRow } from "@/types/vigil";
 
-const PROVIDERS = {
+interface PublicFieldSpec {
+  key: string;
+  label: string;
+  placeholder: string;
+  icon: LucideIcon;
+  hint?: string;
+  optional?: boolean;
+  defaultValue?: string;
+}
+
+interface SecretSpec {
+  label: string;
+  pluralLabel: string;
+  kind: "password" | "json_file" | "pem_file";
+  placeholder: string;
+  dropLabel?: string;
+  accept?: string;
+}
+
+interface ProviderSpec {
+  title: string;
+  description: string;
+  icon: LucideIcon;
+  emptyTitle: string;
+  emptyDescription: string;
+  namePlaceholder: string;
+  steps: string[];
+  fields: PublicFieldSpec[];
+  secret: SecretSpec;
+  summary: (config: OrgIntegrationRow["publicConfig"]) => string;
+}
+
+const PROVIDERS: Record<IntegrationProvider, ProviderSpec> = {
   gcp: {
     title: "Connect Google Cloud",
     description: "Vigil reads Cloud Run and VM logs with a read-only service account key.",
@@ -43,14 +83,29 @@ const PROVIDERS = {
     emptyTitle: "No GCP connection yet",
     emptyDescription: "Add one above so Vigil can read your Cloud Run and VM logs.",
     namePlaceholder: "GCP Production",
-    projectPlaceholder: "my-gcp-project",
-    projectLabel: "Project ID",
-    secretLabel: "Service account key",
     steps: [
       "Create a service account in the project that runs your services.",
       "Grant it the Logs Viewer role (roles/logging.viewer).",
       "Create a JSON key for it and add it below.",
     ],
+    fields: [
+      {
+        key: "projectId",
+        label: "Project ID",
+        placeholder: "my-gcp-project",
+        icon: Boxes,
+        hint: "Filled in from the key file.",
+      },
+    ],
+    secret: {
+      label: "Service account key",
+      pluralLabel: "Keys",
+      kind: "json_file",
+      placeholder: '{"type": "service_account", "project_id": "…", "private_key": "…"}',
+      dropLabel: "Drop the JSON key file here",
+      accept: "application/json,.json",
+    },
+    summary: (c) => [c.projectId, c.clientEmail].filter(Boolean).join(" · "),
   },
   vercel: {
     title: "Connect Vercel",
@@ -59,14 +114,19 @@ const PROVIDERS = {
     emptyTitle: "No Vercel connection yet",
     emptyDescription: "Add a project ID and access token above so Vigil can read your Vercel logs.",
     namePlaceholder: "Vercel Production",
-    projectPlaceholder: "prj_XXXXXXXXXXXXXXXXXXXX",
-    projectLabel: "Project ID",
-    secretLabel: "Access token",
     steps: [
       "In Vercel, open Account Settings → Tokens and create an access token (scoped to the team that owns the project).",
       "Copy the project's ID from Project Settings → General.",
       "Add both below. You can replace the token later without recreating the connection.",
     ],
+    fields: [{ key: "projectId", label: "Project ID", placeholder: "prj_XXXXXXXXXXXXXXXXXXXX", icon: Boxes }],
+    secret: {
+      label: "Access token",
+      pluralLabel: "Access tokens",
+      kind: "password",
+      placeholder: "vcp_…",
+    },
+    summary: (c) => c.projectId ?? "",
   },
   render: {
     title: "Connect Render",
@@ -75,23 +135,106 @@ const PROVIDERS = {
     emptyTitle: "No Render connection yet",
     emptyDescription: "Add a service ID and API key above so Vigil can read your Render logs.",
     namePlaceholder: "Render Production",
-    projectPlaceholder: "srv-XXXXXXXXXXXXXXXXXXXX",
-    projectLabel: "Service ID",
-    secretLabel: "API key",
     steps: [
       "In Render, open Account Settings → API Keys and create an API key.",
       "Open your service and copy its ID (srv-…) from the URL or Settings page.",
       "Add both below. You can replace the key later without recreating the connection.",
     ],
+    fields: [{ key: "projectId", label: "Service ID", placeholder: "srv-XXXXXXXXXXXXXXXXXXXX", icon: Boxes }],
+    secret: {
+      label: "API key",
+      pluralLabel: "API keys",
+      kind: "password",
+      placeholder: "rnd_…",
+    },
+    summary: (c) => c.projectId ?? "",
   },
-} satisfies Record<IntegrationProvider, object>;
-
-const EMPTY_FORM = { name: "", projectId: "", secret: "" };
-const EMPTY_EDIT = { name: "", projectId: "", secret: "" };
+  aws: {
+    title: "Connect AWS Lambda",
+    description: "Vigil reads Lambda logs from CloudWatch using a read-only IAM access key.",
+    icon: Zap,
+    emptyTitle: "No AWS connection yet",
+    emptyDescription: "Add an IAM access key and region above so Vigil can read your Lambda logs.",
+    namePlaceholder: "AWS Production",
+    steps: [
+      "Create an IAM user with read-only CloudWatch permissions (logs:FilterLogEvents and logs:DescribeLogGroups on arn:aws:logs:*:*:log-group:/aws/lambda/*).",
+      "Create an access key for that user and copy the access key ID and secret access key.",
+      "Add them below with the default region. Individual Lambda services can override the region.",
+    ],
+    fields: [
+      { key: "accessKeyId", label: "Access key ID", placeholder: "AKIAIOSFODNN7EXAMPLE", icon: KeyRound },
+      { key: "region", label: "Default region", placeholder: "us-east-1", icon: MapPin },
+    ],
+    secret: {
+      label: "Secret access key",
+      pluralLabel: "Secret access keys",
+      kind: "password",
+      placeholder: "wJalrXUtnFEMI/K7MDENG/…",
+    },
+    summary: (c) => [c.accessKeyId, c.region].filter(Boolean).join(" · "),
+  },
+  cloudflare: {
+    title: "Connect Cloudflare Workers",
+    description: "Vigil queries Workers Logs with an account-scoped Cloudflare API token.",
+    icon: Flame,
+    emptyTitle: "No Cloudflare connection yet",
+    emptyDescription: "Add your account ID and API token above so Vigil can read Workers Logs.",
+    namePlaceholder: "Cloudflare Production",
+    steps: [
+      "Enable Workers Logs on your Workers ([observability] enabled = true in wrangler.toml).",
+      "In Cloudflare, create an API token with the account-level Workers Observability permission.",
+      "Copy your 32-character Account ID from Workers & Pages → Overview and add both below.",
+    ],
+    fields: [
+      { key: "accountId", label: "Account ID", placeholder: "023e105f4ecef8ad9ca31a8372d0c353", icon: Boxes },
+    ],
+    secret: {
+      label: "API token",
+      pluralLabel: "API tokens",
+      kind: "password",
+      placeholder: "Cloudflare API token",
+    },
+    summary: (c) => c.accountId ?? "",
+  },
+  ssh: {
+    title: "Connect VPS (SSH)",
+    description: "Vigil reads systemd journal or log files on any Linux VPS (Hostinger, DigitalOcean, Hetzner, …) over SSH.",
+    icon: Terminal,
+    emptyTitle: "No VPS connection yet",
+    emptyDescription: "Add your server's host, username and a dedicated SSH private key above.",
+    namePlaceholder: "Production VPS",
+    steps: [
+      "Create a dedicated read-only user on the server (no sudo) and add it to the systemd-journal group: sudo usermod -aG systemd-journal vigil.",
+      "Generate a dedicated Ed25519 key pair without a passphrase and add the public key to ~vigil/.ssh/authorized_keys.",
+      "Add the server details and private key below. Vigil scans and pins the server's host key on save.",
+    ],
+    fields: [
+      { key: "host", label: "Host or IP", placeholder: "203.0.113.10 or prod.example.com", icon: Globe },
+      { key: "port", label: "Port", placeholder: "22", icon: Hash, defaultValue: "22" },
+      { key: "username", label: "SSH username", placeholder: "vigil", icon: User },
+    ],
+    secret: {
+      label: "SSH private key",
+      pluralLabel: "Private keys",
+      kind: "pem_file",
+      placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----",
+      dropLabel: "Drop the private key file here",
+      accept: ".pem,.key,text/plain",
+    },
+    summary: (c) =>
+      [c.username && c.host ? `${c.username}@${c.host}:${c.port ?? 22}` : c.host, c.fingerprint]
+        .filter(Boolean)
+        .join(" · "),
+  },
+};
 
 type NoticeState = { tone: "success" | "error"; text: string } | null;
 
-/** The key file's `project_id`, used to pre-fill the project field. */
+function defaultConfigFor(spec: ProviderSpec): Record<string, string> {
+  return Object.fromEntries(spec.fields.map((f) => [f.key, f.defaultValue ?? ""]));
+}
+
+/** The key file's `project_id`, used to pre-fill the GCP project field. */
 function projectIdFromKey(json: string): string {
   try {
     const id = (JSON.parse(json) as { project_id?: unknown }).project_id;
@@ -102,18 +245,27 @@ function projectIdFromKey(json: string): string {
 }
 
 export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationProvider }) {
-  const copy = PROVIDERS[provider];
-  const isTokenProvider = provider !== "gcp";
+  const spec = PROVIDERS[provider];
+  const isFileSecret = spec.secret.kind !== "password";
+
   const [allIntegrations, setIntegrations] = useState<OrgIntegrationRow[]>([]);
   const integrations = allIntegrations.filter((item) => item.provider === provider);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [edit, setEdit] = useState(EMPTY_EDIT);
-  const [updating, setUpdating] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState(EMPTY_FORM);
+
+  const [formName, setFormName] = useState("");
+  const [formConfig, setFormConfig] = useState<Record<string, string>>(() => defaultConfigFor(spec));
+  const [formSecret, setFormSecret] = useState("");
   const [keyFileName, setKeyFileName] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editConfig, setEditConfig] = useState<Record<string, string>>({});
+  const [editSecret, setEditSecret] = useState("");
+  const [rescanHostKey, setRescanHostKey] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
   const [testingId, setTestingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [notice, setNotice] = useState<NoticeState>(null);
@@ -144,13 +296,15 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
     };
   }, []);
 
-  const readKeyFile = async (file: File) => {
+  const readSecretFile = async (file: File) => {
     const text = await file.text();
-    setForm((f) => ({
-      ...f,
-      secret: text,
-      projectId: f.projectId || projectIdFromKey(text),
-    }));
+    setFormSecret(text);
+    if (spec.secret.kind === "json_file") {
+      const detected = projectIdFromKey(text);
+      if (detected) {
+        setFormConfig((prev) => ({ ...prev, projectId: prev.projectId || detected }));
+      }
+    }
     setKeyFileName(file.name);
   };
 
@@ -158,7 +312,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
     e.preventDefault();
     setDragging(false);
     const file = e.dataTransfer.files[0];
-    if (file) void readKeyFile(file);
+    if (file) void readSecretFile(file);
   };
 
   const handleSave = async (e: SubmitEvent) => {
@@ -166,15 +320,19 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
     setSaving(true);
     setNotice(null);
     try {
-      const base = { name: form.name.trim(), projectId: form.projectId.trim() };
-      const secret = form.secret.trim();
-      const { integration, testResult } = await createIntegration(
-        isTokenProvider
-          ? { provider: "vercel", ...base, accessToken: secret }
-          : { provider: "gcp", ...base, serviceAccountKey: secret }
+      const config = Object.fromEntries(
+        spec.fields.map((f) => [f.key, (formConfig[f.key] ?? "").trim()])
       );
+      const { integration, testResult } = await createIntegration({
+        provider,
+        name: formName.trim(),
+        config,
+        secret: formSecret.trim(),
+      });
       setIntegrations((prev) => [integration, ...prev]);
-      setForm(EMPTY_FORM);
+      setFormName("");
+      setFormConfig(defaultConfigFor(spec));
+      setFormSecret("");
       setKeyFileName(null);
       setNotice(
         testResult.ok
@@ -190,7 +348,17 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
 
   const startEdit = (item: OrgIntegrationRow) => {
     setEditingId(item.id);
-    setEdit({ name: item.name, projectId: item.publicConfig.projectId ?? "", secret: "" });
+    setEditName(item.name);
+    setEditConfig(
+      Object.fromEntries(
+        spec.fields.map((f) => {
+          const val = (item.publicConfig as Record<string, unknown>)[f.key];
+          return [f.key, val === undefined || val === null ? (f.defaultValue ?? "") : String(val)];
+        })
+      )
+    );
+    setEditSecret("");
+    setRescanHostKey(false);
     setConfirmDeleteId(null);
   };
 
@@ -198,15 +366,27 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
     setUpdating(true);
     setNotice(null);
     try {
-      const secret = edit.secret.trim();
+      const changedConfig: Record<string, string | boolean> = {};
+      for (const f of spec.fields) {
+        const nextVal = (editConfig[f.key] ?? "").trim();
+        const prevRaw = (item.publicConfig as Record<string, unknown>)[f.key];
+        const prevVal = prevRaw === undefined || prevRaw === null ? "" : String(prevRaw);
+        if (nextVal !== prevVal) changedConfig[f.key] = nextVal;
+      }
+      if (provider === "ssh" && rescanHostKey) {
+        changedConfig.rescanHostKey = true;
+      }
+
+      const secret = editSecret.trim();
       const { integration, testResult } = await updateIntegration(item.id, {
-        name: edit.name.trim() !== item.name ? edit.name.trim() : undefined,
-        projectId: edit.projectId.trim() !== item.publicConfig.projectId ? edit.projectId.trim() : undefined,
-        ...(secret ? (isTokenProvider ? { accessToken: secret } : { serviceAccountKey: secret }) : {}),
+        name: editName.trim() !== item.name ? editName.trim() : undefined,
+        config: Object.keys(changedConfig).length > 0 ? changedConfig : undefined,
+        secret: secret || undefined,
       });
       setIntegrations((prev) => prev.map((row) => (row.id === item.id ? integration : row)));
       setEditingId(null);
-      setEdit(EMPTY_EDIT);
+      setEditSecret("");
+      setRescanHostKey(false);
       setNotice(
         testResult.ok
           ? { tone: "success", text: `Updated "${integration.name}". ${testResult.message}` }
@@ -247,7 +427,10 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
   };
 
   const canSave =
-    !saving && form.name.trim() && form.projectId.trim() && form.secret.trim();
+    !saving &&
+    Boolean(formName.trim()) &&
+    Boolean(formSecret.trim()) &&
+    spec.fields.every((f) => f.optional || Boolean((formConfig[f.key] ?? "").trim()));
 
   return (
     <div className="space-y-5">
@@ -257,13 +440,9 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
         </Notice>
       )}
 
-      <Card
-        title={copy.title}
-        description={copy.description}
-        icon={copy.icon}
-      >
+      <Card title={spec.title} description={spec.description} icon={spec.icon}>
         <ol className="mb-5 space-y-2 rounded-xl border border-line bg-field p-4">
-          {copy.steps.map((step, i) => (
+          {spec.steps.map((step, i) => (
             <li key={step} className="flex gap-3 text-[13px] text-muted">
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/[0.07] font-mono text-[11px] text-fg">
                 {i + 1}
@@ -280,108 +459,112 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
                 id="conn-name"
                 icon={Tag}
                 required
-                value={form.name}
-                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                placeholder={copy.namePlaceholder}
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                placeholder={spec.namePlaceholder}
               />
             </Field>
-            <Field
-              label={copy.projectLabel}
-              htmlFor="conn-project"
-              hint={isTokenProvider ? undefined : "Filled in from the key file."}
-            >
-              <TextInput
-                id="conn-project"
-                icon={Boxes}
-                required
-                value={form.projectId}
-                onChange={(e) => setForm((f) => ({ ...f, projectId: e.target.value }))}
-                placeholder={copy.projectPlaceholder}
-                aria-describedby={isTokenProvider ? undefined : "conn-project-hint"}
-              />
-            </Field>
+            {spec.fields.map((field) => (
+              <Field
+                key={field.key}
+                label={field.label}
+                htmlFor={`conn-${field.key}`}
+                hint={field.hint}
+                optional={field.optional}
+              >
+                <TextInput
+                  id={`conn-${field.key}`}
+                  icon={field.icon}
+                  required={!field.optional}
+                  value={formConfig[field.key] ?? ""}
+                  onChange={(e) => setFormConfig((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  placeholder={field.placeholder}
+                  aria-describedby={field.hint ? `conn-${field.key}-hint` : undefined}
+                />
+              </Field>
+            ))}
           </div>
 
           <Field
-            label={copy.secretLabel}
+            label={spec.secret.label}
             htmlFor="conn-secret"
             hint="Encrypted with AES-256-GCM before it's stored, and never shown again."
           >
-            {isTokenProvider ? (
-            <TextInput
-              id="conn-secret"
-              type="password"
-              icon={KeyRound}
-              required
-              autoComplete="off"
-              spellCheck={false}
-              value={form.secret}
-              onChange={(e) => setForm((f) => ({ ...f, secret: e.target.value }))}
-              placeholder={provider === "render" ? "rnd_…" : "vcp_…"}
-              aria-describedby="conn-secret-hint"
-              className="font-mono"
-            />
+            {!isFileSecret ? (
+              <TextInput
+                id="conn-secret"
+                type="password"
+                icon={KeyRound}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                value={formSecret}
+                onChange={(e) => setFormSecret(e.target.value)}
+                placeholder={spec.secret.placeholder}
+                aria-describedby="conn-secret-hint"
+                className="font-mono"
+              />
             ) : (
               <>
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={handleDrop}
-              className={`mb-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3.5 transition-colors ${
-                dragging ? "border-accent bg-accent/10" : "border-line-strong bg-field"
-              }`}
-            >
-              <span className="icon-tile">
-                <FileKey className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13.5px] font-medium text-fg">
-                  {keyFileName ?? "Drop the JSON key file here"}
-                </p>
-                <p className="text-[12.5px] text-subtle">
-                  {keyFileName ? "Loaded. Review it below, then save." : "Or choose it, or paste its contents below."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="btn btn-outline btn-sm"
-              >
-                <FileUp className="h-3.5 w-3.5" />
-                Choose file
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="sr-only"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void readKeyFile(file);
-                  e.target.value = "";
-                }}
-              />
-            </div>
-            <TextArea
-              id="conn-secret"
-              required
-              rows={4}
-              spellCheck={false}
-              autoComplete="off"
-              value={form.secret}
-              onChange={(e) => {
-                setKeyFileName(null);
-                setForm((f) => ({ ...f, secret: e.target.value }));
-              }}
-              placeholder='{"type": "service_account", "project_id": "…", "private_key": "…"}'
-              aria-describedby="conn-secret-hint"
-              className="font-mono sm:text-[12px]"
-            />
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={handleDrop}
+                  className={`mb-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3.5 transition-colors ${
+                    dragging ? "border-accent bg-accent/10" : "border-line-strong bg-field"
+                  }`}
+                >
+                  <span className="icon-tile">
+                    <FileKey className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13.5px] font-medium text-fg">
+                      {keyFileName ?? spec.secret.dropLabel}
+                    </p>
+                    <p className="text-[12.5px] text-subtle">
+                      {keyFileName ? "Loaded. Review it below, then save." : "Or choose it, or paste its contents below."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="btn btn-outline btn-sm"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    Choose file
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={spec.secret.accept}
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void readSecretFile(file);
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+                <TextArea
+                  id="conn-secret"
+                  required
+                  rows={4}
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={formSecret}
+                  onChange={(e) => {
+                    setKeyFileName(null);
+                    setFormSecret(e.target.value);
+                  }}
+                  placeholder={spec.secret.placeholder}
+                  aria-describedby="conn-secret-hint"
+                  className="font-mono sm:text-[12px]"
+                />
               </>
             )}
           </Field>
@@ -397,7 +580,7 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
 
       <Card
         title={`Connections (${integrations.length})`}
-        description={`${copy.secretLabel}s are write-only: the API never returns them.`}
+        description={`${spec.secret.pluralLabel} are write-only: the API never returns them.`}
         actions={
           <button type="button" onClick={() => void refresh()} className="btn btn-ghost btn-sm">
             <RefreshCw className="h-3.5 w-3.5" />
@@ -409,154 +592,180 @@ export function IntegrationsSettingsPanel({ provider }: { provider: IntegrationP
         {loading ? (
           <VigilLoader variant="section" label="Loading connections…" />
         ) : integrations.length === 0 ? (
-          <EmptyState
-            icon={copy.icon}
-            title={copy.emptyTitle}
-            description={copy.emptyDescription}
-          />
+          <EmptyState icon={spec.icon} title={spec.emptyTitle} description={spec.emptyDescription} />
         ) : (
           <ul className="divide-y divide-line">
-            {integrations.map((item) => (
-              <li key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[14px] font-medium text-fg-strong">{item.name}</span>
-                    <StatusBadge status={item.status} />
-                  </div>
-                  <p className="mt-1 truncate font-mono text-[12px] text-subtle">
-                    {[item.publicConfig.projectId, item.publicConfig.clientEmail]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                  {item.lastError ? (
-                    <p className="mt-1 text-[12.5px] text-rose-300">{item.lastError}</p>
-                  ) : (
-                    item.lastVerifiedAt && (
-                      <p className="mt-1 text-[12.5px] text-subtle">
-                        Verified {formatRelativeTime(item.lastVerifiedAt)}
-                      </p>
-                    )
-                  )}
-                </div>
+            {integrations.map((item) => {
+              const summary = spec.summary(item.publicConfig);
+              const canUpdate =
+                !updating &&
+                Boolean(editName.trim()) &&
+                spec.fields.every((f) => f.optional || Boolean((editConfig[f.key] ?? "").trim()));
 
-                {confirmDeleteId === item.id ? (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[12.5px] text-muted">Delete this connection?</span>
-                    <button type="button" onClick={() => void handleDelete(item.id)} className="btn btn-danger btn-sm">
-                      Delete
-                    </button>
-                    <button type="button" onClick={() => setConfirmDeleteId(null)} className="btn btn-ghost btn-sm">
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={testingId === item.id}
-                      onClick={() => void handleTest(item.id)}
-                      className="btn btn-outline btn-sm"
-                    >
-                      {testingId === item.id ? (
-                        <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      Test
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => (editingId === item.id ? setEditingId(null) : startEdit(item))}
-                      aria-label={`Edit ${item.name}`}
-                      title="Edit or replace credentials"
-                      className="btn btn-ghost btn-icon btn-sm"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(item.id)}
-                      aria-label={`Delete ${item.name}`}
-                      title="Delete"
-                      className="btn btn-ghost btn-icon btn-sm hover:text-rose-300"
-                    >
-                      <Trash className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                {editingId === item.id && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleUpdate(item);
-                    }}
-                    className="w-full space-y-3 rounded-xl border border-line bg-field p-4"
-                  >
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="Connection name" htmlFor={`edit-name-${item.id}`}>
-                        <TextInput
-                          id={`edit-name-${item.id}`}
-                          icon={Tag}
-                          required
-                          value={edit.name}
-                          onChange={(e) => setEdit((v) => ({ ...v, name: e.target.value }))}
-                        />
-                      </Field>
-                      <Field label={copy.projectLabel} htmlFor={`edit-project-${item.id}`}>
-                        <TextInput
-                          id={`edit-project-${item.id}`}
-                          icon={Boxes}
-                          required
-                          value={edit.projectId}
-                          onChange={(e) => setEdit((v) => ({ ...v, projectId: e.target.value }))}
-                        />
-                      </Field>
+              return (
+                <li key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-medium text-fg-strong">{item.name}</span>
+                      <StatusBadge status={item.status} />
                     </div>
-                    <Field
-                      label={`New ${copy.secretLabel.toLowerCase()}`}
-                      htmlFor={`edit-secret-${item.id}`}
-                      optional
-                      hint="Leave blank to keep the current one."
-                    >
-                      {isTokenProvider ? (
-                        <TextInput
-                          id={`edit-secret-${item.id}`}
-                          type="password"
-                          icon={KeyRound}
-                          autoComplete="off"
-                          spellCheck={false}
-                          value={edit.secret}
-                          onChange={(e) => setEdit((v) => ({ ...v, secret: e.target.value }))}
-                          placeholder={provider === "render" ? "rnd_…" : "vcp_…"}
-                          className="font-mono"
-                        />
-                      ) : (
-                        <TextArea
-                          id={`edit-secret-${item.id}`}
-                          rows={3}
-                          autoComplete="off"
-                          spellCheck={false}
-                          value={edit.secret}
-                          onChange={(e) => setEdit((v) => ({ ...v, secret: e.target.value }))}
-                          placeholder='{"type": "service_account", …}'
-                          className="font-mono sm:text-[12px]"
-                        />
-                      )}
-                    </Field>
-                    <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => setEditingId(null)} className="btn btn-ghost btn-sm">
+                    {summary && (
+                      <p className="mt-1 truncate font-mono text-[12px] text-subtle">{summary}</p>
+                    )}
+                    {item.lastError ? (
+                      <p className="mt-1 text-[12.5px] text-rose-300">{item.lastError}</p>
+                    ) : (
+                      item.lastVerifiedAt && (
+                        <p className="mt-1 text-[12.5px] text-subtle">
+                          Verified {formatRelativeTime(item.lastVerifiedAt)}
+                        </p>
+                      )
+                    )}
+                  </div>
+
+                  {confirmDeleteId === item.id ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12.5px] text-muted">Delete this connection?</span>
+                      <button type="button" onClick={() => void handleDelete(item.id)} className="btn btn-danger btn-sm">
+                        Delete
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteId(null)} className="btn btn-ghost btn-sm">
                         Cancel
                       </button>
-                      <button type="submit" disabled={updating || !edit.name.trim() || !edit.projectId.trim()} className="btn btn-primary btn-sm">
-                        {updating && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
-                        {updating ? "Saving and testing…" : "Save and test"}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={testingId === item.id}
+                        onClick={() => void handleTest(item.id)}
+                        className="btn btn-outline btn-sm"
+                      >
+                        {testingId === item.id ? (
+                          <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        Test
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => (editingId === item.id ? setEditingId(null) : startEdit(item))}
+                        aria-label={`Edit ${item.name}`}
+                        title="Edit or replace credentials"
+                        className="btn btn-ghost btn-icon btn-sm"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(item.id)}
+                        aria-label={`Delete ${item.name}`}
+                        title="Delete"
+                        className="btn btn-ghost btn-icon btn-sm hover:text-rose-300"
+                      >
+                        <Trash className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  </form>
-                )}
-              </li>
-            ))}
+                  )}
+
+                  {editingId === item.id && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleUpdate(item);
+                      }}
+                      className="w-full space-y-3 rounded-xl border border-line bg-field p-4"
+                    >
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Connection name" htmlFor={`edit-name-${item.id}`}>
+                          <TextInput
+                            id={`edit-name-${item.id}`}
+                            icon={Tag}
+                            required
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                          />
+                        </Field>
+                        {spec.fields.map((field) => (
+                          <Field
+                            key={field.key}
+                            label={field.label}
+                            htmlFor={`edit-${field.key}-${item.id}`}
+                            optional={field.optional}
+                          >
+                            <TextInput
+                              id={`edit-${field.key}-${item.id}`}
+                              icon={field.icon}
+                              required={!field.optional}
+                              value={editConfig[field.key] ?? ""}
+                              onChange={(e) =>
+                                setEditConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
+                              }
+                              placeholder={field.placeholder}
+                            />
+                          </Field>
+                        ))}
+                      </div>
+
+                      <Field
+                        label={`New ${spec.secret.label.toLowerCase()}`}
+                        htmlFor={`edit-secret-${item.id}`}
+                        optional
+                        hint="Leave blank to keep the current one."
+                      >
+                        {!isFileSecret ? (
+                          <TextInput
+                            id={`edit-secret-${item.id}`}
+                            type="password"
+                            icon={KeyRound}
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={editSecret}
+                            onChange={(e) => setEditSecret(e.target.value)}
+                            placeholder={spec.secret.placeholder}
+                            className="font-mono"
+                          />
+                        ) : (
+                          <TextArea
+                            id={`edit-secret-${item.id}`}
+                            rows={3}
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={editSecret}
+                            onChange={(e) => setEditSecret(e.target.value)}
+                            placeholder={spec.secret.placeholder}
+                            className="font-mono sm:text-[12px]"
+                          />
+                        )}
+                      </Field>
+
+                      {provider === "ssh" && (
+                        <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted">
+                          <input
+                            type="checkbox"
+                            checked={rescanHostKey}
+                            onChange={(e) => setRescanHostKey(e.target.checked)}
+                            className="h-3.5 w-3.5 cursor-pointer accent-accent"
+                          />
+                          Re-scan and pin the server&apos;s SSH host key (use if you rebuilt the server)
+                        </label>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setEditingId(null)} className="btn btn-ghost btn-sm">
+                          Cancel
+                        </button>
+                        <button type="submit" disabled={!canUpdate} className="btn btn-primary btn-sm">
+                          {updating && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                          {updating ? "Saving and testing…" : "Save and test"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Card>

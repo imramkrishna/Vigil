@@ -1,8 +1,8 @@
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type Confidence = "high" | "medium" | "low";
 export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
-export type DeploymentPlatform = "cloud_run" | "gcp_vm" | "vercel" | "render";
-export type IntegrationProvider = "gcp" | "vercel" | "render";
+export type DeploymentPlatform = "cloud_run" | "gcp_vm" | "vercel" | "render" | "lambda" | "cloudflare_worker" | "vps";
+export type IntegrationProvider = "gcp" | "vercel" | "render" | "aws" | "cloudflare" | "ssh";
 export type IntegrationStatus = "pending" | "connected" | "error";
 
 /** Where a service's logs live: Google Cloud, or a Vercel project. */
@@ -10,14 +10,31 @@ export type PlatformConfig =
   | { platform: "cloud_run"; projectId: string; serviceName: string; region?: string }
   | { platform: "gcp_vm"; projectId: string; instanceName: string; zone?: string }
   | { platform: "vercel"; projectId: string }
-  | { platform: "render"; projectId: string };
+  | { platform: "render"; projectId: string }
+  /** `projectId` is the function name. */
+  | { platform: "lambda"; projectId: string; region?: string }
+  /** `projectId` is the Worker's script name. */
+  | { platform: "cloudflare_worker"; projectId: string }
+  /** `projectId` is a systemd unit name or an absolute log file path. */
+  | { platform: "vps"; projectId: string };
 
 /** A saved GCP or Vercel connection. The key or token itself is never returned by the API. */
 export interface OrgIntegrationRow {
   id: string;
   provider: IntegrationProvider;
   name: string;
-  publicConfig: { projectId?: string; clientEmail?: string };
+  publicConfig: {
+    projectId?: string;
+    clientEmail?: string;
+    accessKeyId?: string;
+    region?: string;
+    accountId?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    /** The pinned SSH host key's SHA256 fingerprint. */
+    fingerprint?: string;
+  };
   status: IntegrationStatus;
   lastVerifiedAt: string | null;
   lastError: string | null;

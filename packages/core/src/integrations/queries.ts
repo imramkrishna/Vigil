@@ -9,7 +9,10 @@ import {
   type OrgIntegration,
 } from "../db";
 import { parseServiceAccountKey } from "../logs/adapters/gcp-adapter";
+import { parseCloudflareConnection } from "../logs/adapters/cloudflare-adapter";
+import { parseAwsConnection } from "../logs/adapters/lambda-adapter";
 import { parseRenderToken } from "../logs/adapters/render-adapter";
+import { parseSshConnection } from "../logs/adapters/ssh-adapter";
 import { parseVercelToken } from "../logs/adapters/vercel-adapter";
 import { decryptSecret, encryptSecret } from "../security";
 
@@ -102,20 +105,22 @@ export async function findDefaultOrgIntegration(
 }
 
 /**
- * Saves a connection. GCP: `secret` is the service account JSON key. Vercel/Render: `secret` is the
- * access token or API key. Either way it is validated, then stored encrypted; `projectId` is public metadata.
+ * Saves a connection. `config` holds the provider's public fields (GCP/Vercel/Render: projectId;
+ * AWS: accessKeyId, region; Cloudflare: accountId; SSH: host, port, username). `secret` is the
+ * provider's secret: GCP key JSON, Vercel token, Render key, AWS secret key, Cloudflare token or
+ * SSH private key. It is validated, then stored encrypted.
  */
 export async function createOrgIntegration(params: {
   orgId: string;
   createdBy: string | null;
   provider: IntegrationProvider;
   name: string;
-  projectId: string;
+  config: Record<string, unknown>;
   secret: string;
 }): Promise<PublicOrgIntegration> {
-  const { secret, publicConfig, authMethod } = prepareCredentials(
+  const { secret, publicConfig, authMethod } = await prepareCredentials(
     params.provider,
-    params.projectId,
+    params.config,
     params.secret
   );
   const { ciphertext, keyVersion } = encryptSecret(secret);
@@ -141,14 +146,14 @@ export async function createOrgIntegration(params: {
 }
 
 /**
- * Edits a saved connection: its name, project ID, and/or its secret (a new GCP key or Vercel
- * access token). Omitted fields are kept. The status goes back to "pending" until re-tested.
+ * Edits a saved connection: its name, any of its public fields, and/or its secret. Omitted
+ * fields are kept. The status goes back to "pending" until re-tested.
  */
 export async function updateOrgIntegration(params: {
   orgId: string;
   integrationId: string;
   name?: string;
-  projectId?: string;
+  config?: Record<string, unknown>;
   secret?: string;
 }): Promise<PublicOrgIntegration | null> {
   const current = await getOrgIntegrationWithSecret(params.orgId, params.integrationId);
@@ -158,23 +163,34 @@ export async function updateOrgIntegration(params: {
   const name = params.name?.trim();
   if (name) changes.name = name;
 
+  const newConfig = Object.fromEntries(
+    Object.entries(params.config ?? {}).filter(
+      ([, value]) => value !== undefined && (typeof value !== "string" || value.trim() !== "")
+    )
+  );
   const newSecret = params.secret?.trim();
-  const projectId = params.projectId?.trim();
-  if (newSecret || projectId) {
-    const publicConfig = { ...current.publicConfig };
-    if (projectId) publicConfig.projectId = projectId;
+  const rescanHostKey = newConfig.rescanHostKey === true || newConfig.rescanHostKey === "true";
+  const configChanged =
+    rescanHostKey ||
+    Object.entries(newConfig).some(
+      ([key, value]) => key !== "rescanHostKey" && String(current.publicConfig[key] ?? "") !== String(value ?? "")
+    );
+
+  if (newSecret || configChanged) {
+    // Re-validate everything together: the merged public fields, and the new or the current secret.
+    const secret = newSecret || decryptIntegrationSecret(current) || "";
+    const prepared = await prepareCredentials(
+      current.provider,
+      { ...current.publicConfig, ...newConfig },
+      secret,
+      current.publicConfig
+    );
+    changes.publicConfig = prepared.publicConfig;
     if (newSecret) {
-      const prepared = prepareCredentials(
-        current.provider,
-        String(publicConfig.projectId ?? ""),
-        newSecret
-      );
-      Object.assign(publicConfig, prepared.publicConfig);
       const { ciphertext, keyVersion } = encryptSecret(prepared.secret);
       changes.encryptedSecret = ciphertext;
       changes.keyVersion = keyVersion;
     }
-    changes.publicConfig = publicConfig;
   }
   if (Object.keys(changes).length === 0) {
     throw new InvalidInputError("Nothing to update.");
@@ -196,29 +212,46 @@ export async function updateOrgIntegration(params: {
   return row ? toPublicIntegration(row) : null;
 }
 
-/** Validates a provider's credentials; returns what to store: the secret and its public metadata. */
-function prepareCredentials(
+/** Validates a provider's fields and secret; returns what to store. */
+async function prepareCredentials(
   provider: IntegrationProvider,
-  projectId: string,
-  secret: string
-): {
+  config: Record<string, unknown>,
+  secret: string,
+  previous?: Record<string, unknown>
+): Promise<{
   secret: string;
   authMethod: IntegrationAuthMethod;
   publicConfig: Record<string, unknown>;
-} {
-  if (provider === "vercel" || provider === "render") {
-    return {
-      secret: provider === "vercel" ? parseVercelToken(secret) : parseRenderToken(secret),
-      authMethod: "access_token",
-      publicConfig: { projectId: projectId.trim() },
-    };
+}> {
+  const projectId = typeof config.projectId === "string" ? config.projectId.trim() : "";
+  switch (provider) {
+    case "vercel":
+    case "render": {
+      if (!projectId) {
+        throw new InvalidInputError(provider === "render" ? "Render service ID is required." : "Vercel project ID is required.");
+      }
+      return {
+        secret: provider === "vercel" ? parseVercelToken(secret) : parseRenderToken(secret),
+        authMethod: "access_token",
+        publicConfig: { projectId },
+      };
+    }
+    case "aws":
+      return { ...parseAwsConnection(config, secret), authMethod: "aws_access_key" };
+    case "cloudflare":
+      return { ...parseCloudflareConnection(config, secret), authMethod: "access_token" };
+    case "ssh":
+      return { ...(await parseSshConnection(config, secret, previous)), authMethod: "ssh_key" };
+    default: {
+      if (!projectId) throw new InvalidInputError("GCP project ID is required.");
+      const key = parseServiceAccountKey(secret);
+      return {
+        secret: secret.trim(),
+        authMethod: "service_account_json",
+        publicConfig: { projectId, clientEmail: key.client_email },
+      };
+    }
   }
-  const key = parseServiceAccountKey(secret);
-  return {
-    secret: secret.trim(),
-    authMethod: "service_account_json",
-    publicConfig: { projectId: projectId.trim(), clientEmail: key.client_email },
-  };
 }
 
 export async function updateOrgIntegrationStatus(params: {

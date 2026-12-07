@@ -31,7 +31,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className={`flex gap-1 rounded-xl border border-line bg-field p-1 ${className}`}
+      className={`flex flex-wrap gap-1 rounded-xl border border-line bg-field p-1 ${className}`}
     >
       {options.map((option) => {
         const selected = option.value === value;

@@ -23,8 +23,8 @@ import type { PlatformConfig } from "../../db";
 import { InvalidInputError } from "../../errors";
 import type { LogEntry, LogLevel, LogQuery } from "../types";
 
-/** A service's settings on Google Cloud (everything but Vercel and Render). */
-export type GcpTarget = Exclude<PlatformConfig, { platform: "vercel" | "render" }>;
+/** A service's settings on Google Cloud (Cloud Run or a VM). */
+export type GcpTarget = Extract<PlatformConfig, { platform: "cloud_run" | "gcp_vm" }>;
 
 const LIST_LOGS_URL = "https://logging.googleapis.com/v2/entries:list";
 const LOGGING_READ_SCOPE = "https://www.googleapis.com/auth/logging.read";

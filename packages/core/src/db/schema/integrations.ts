@@ -11,10 +11,10 @@ import {
 import { user } from "./auth";
 import { orgs } from "./tenancy";
 
-export const INTEGRATION_PROVIDERS = ["gcp", "vercel", "render"] as const;
+export const INTEGRATION_PROVIDERS = ["gcp", "vercel", "render", "aws", "cloudflare", "ssh"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
-export const INTEGRATION_AUTH_METHODS = ["service_account_json", "access_token"] as const;
+export const INTEGRATION_AUTH_METHODS = ["service_account_json", "access_token", "aws_access_key", "ssh_key"] as const;
 export type IntegrationAuthMethod = (typeof INTEGRATION_AUTH_METHODS)[number];
 
 export const INTEGRATION_STATUSES = ["pending", "connected", "error"] as const;
@@ -32,12 +32,12 @@ export const orgIntegrations = pgTable(
     authMethod: text("auth_method", {
       enum: INTEGRATION_AUTH_METHODS,
     }).notNull(),
-    /** Non-secret metadata: `projectId` (GCP project, Vercel project, or Render service ID) and the GCP key's `clientEmail`. */
+    /** Non-secret metadata. GCP: projectId, clientEmail. Vercel/Render: projectId. AWS: accessKeyId, region. Cloudflare: accountId. SSH: host, port, username, pinned knownHosts. */
     publicConfig: jsonb("public_config")
       .$type<Record<string, unknown>>()
       .notNull()
       .default({}),
-    /** The GCP service account JSON key or Vercel access token, AES-256-GCM encrypted (`iv:authTag:ciphertext`). */
+    /** The GCP key, access token / API key, AWS secret key or SSH private key, AES-256-GCM encrypted (`iv:authTag:ciphertext`). */
     encryptedSecret: text("encrypted_secret"),
     keyVersion: integer("key_version").notNull().default(1),
     status: text("status", { enum: INTEGRATION_STATUSES })

@@ -9,10 +9,10 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { orgIntegrations } from "./integrations";
+import { orgIntegrations, type IntegrationProvider } from "./integrations";
 import { orgs } from "./tenancy";
 
-export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm", "vercel", "render"] as const;
+export const DEPLOYMENT_PLATFORMS = ["cloud_run", "gcp_vm", "vercel", "render", "lambda", "cloudflare_worker", "vps"] as const;
 export type DeploymentPlatform = (typeof DEPLOYMENT_PLATFORMS)[number];
 
 /** Where a service's logs live: Google Cloud Logging, or a Vercel project. */
@@ -37,11 +37,41 @@ export type PlatformConfig =
       platform: "render";
       /** The Render service ID (`srv-…`). Named projectId so every provider's target has one. */
       projectId: string;
+    }
+  | {
+      platform: "lambda";
+      /** The Lambda function name. */
+      projectId: string;
+      /** Overrides the connection's region. */
+      region?: string;
+    }
+  | {
+      platform: "cloudflare_worker";
+      /** The Worker's script name. */
+      projectId: string;
+    }
+  | {
+      platform: "vps";
+      /** A systemd unit name, or an absolute log file path. */
+      projectId: string;
     };
 
 /** Which kind of connection a platform's logs are read with. */
-export function providerOfPlatform(platform: unknown): "gcp" | "vercel" | "render" {
-  return platform === "vercel" || platform === "render" ? platform : "gcp";
+export function providerOfPlatform(platform: unknown): IntegrationProvider {
+  switch (platform) {
+    case "vercel":
+      return "vercel";
+    case "render":
+      return "render";
+    case "lambda":
+      return "aws";
+    case "cloudflare_worker":
+      return "cloudflare";
+    case "vps":
+      return "ssh";
+    default:
+      return "gcp";
+  }
 }
 
 export const opsServices = pgTable(

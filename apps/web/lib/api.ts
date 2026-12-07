@@ -3,6 +3,7 @@ import type {
   Confidence,
   DeploymentPlatform,
   Hypothesis,
+  IntegrationProvider,
   LogLevel,
   OrgIntegrationRow,
   PlatformConfig,
@@ -265,29 +266,33 @@ export async function listDeploys(): Promise<DeployRow[]> {
   return res.deploys ?? [];
 }
 
-// ─── Connections (GCP, Vercel) ─────────────────────────────────────────────────
+// ─── Connections ─────────────────────────────────────────────────
 
 export async function listIntegrations(): Promise<OrgIntegrationRow[]> {
   const res = await apiFetch<{ integrations: OrgIntegrationRow[] }>("/api/ops/integrations");
   return res.integrations ?? [];
 }
 
-/** Saves a GCP service account key or a Vercel access token, then tests it. */
-export function createIntegration(
-  payload:
-    | { provider: "gcp"; name: string; projectId: string; serviceAccountKey: string }
-    | { provider: "vercel" | "render"; name: string; projectId: string; accessToken: string }
-) {
+/**
+ * Saves a connection, then tests it. `config` holds the provider's public fields and `secret`
+ * its secret (GCP key JSON, token, API key, AWS secret key, or SSH private key).
+ */
+export function createIntegration(payload: {
+  provider: IntegrationProvider;
+  name: string;
+  config: Record<string, string>;
+  secret: string;
+}) {
   return post<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
     "/api/ops/integrations",
     payload
   );
 }
 
-/** Renames a connection, changes its project, or replaces its token/key; then re-tests it. */
+/** Renames a connection, changes its fields, or replaces its secret; then re-tests it. */
 export function updateIntegration(
   id: string,
-  payload: { name?: string; projectId?: string; accessToken?: string; serviceAccountKey?: string }
+  payload: { name?: string; config?: Record<string, string | boolean>; secret?: string }
 ) {
   return apiFetch<{ integration: OrgIntegrationRow; testResult: ConnectionTestResult }>(
     `/api/ops/integrations/${id}`,

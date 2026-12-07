@@ -141,7 +141,14 @@ export async function listOrgIds(): Promise<string[]> {
   return rows.map((row) => row.id);
 }
 
-const PROVIDER_LABELS = { gcp: "GCP", vercel: "Vercel", render: "Render" } as const;
+const PROVIDER_LABELS = {
+  gcp: "GCP",
+  vercel: "Vercel",
+  render: "Render",
+  aws: "AWS",
+  cloudflare: "Cloudflare",
+  ssh: "VPS (SSH)",
+} as const;
 
 export async function upsertOpsService(params: {
   orgId: string;

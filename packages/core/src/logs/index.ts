@@ -1,4 +1,10 @@
-import { providerOfPlatform, type IntegrationProvider, type OpsService, OrgIntegration, PlatformConfig } from "../db";
+import {
+  providerOfPlatform,
+  type IntegrationProvider,
+  type OpsService,
+  type OrgIntegration,
+  type PlatformConfig,
+} from "../db";
 import { InvalidInputError } from "../errors";
 import {
   decryptIntegrationSecret,
@@ -16,69 +22,125 @@ import {
   type GcpTarget,
 } from "./adapters/gcp-adapter";
 import {
+  checkCloudflareConnection,
+  checkCloudflareTarget,
+  parseCloudflareTarget,
+  queryCloudflareErrorLines,
+  queryCloudflareLogs,
+  type CloudflareTarget,
+} from "./adapters/cloudflare-adapter";
+import {
+  checkAwsConnection,
+  checkLambdaTarget,
+  parseLambdaTarget,
+  queryLambdaErrorLines,
+  queryLambdaLogs,
+  type LambdaTarget,
+} from "./adapters/lambda-adapter";
+import {
   checkRenderAccess,
   parseRenderTarget,
   queryRenderErrorLines,
   queryRenderLogs,
+  type RenderTarget,
 } from "./adapters/render-adapter";
+import {
+  checkSshConnection,
+  checkSshTarget,
+  parseVpsTarget,
+  querySshErrorLines,
+  querySshLogs,
+  type VpsTarget,
+} from "./adapters/ssh-adapter";
 import {
   checkVercelAccess,
   parseVercelTarget,
   queryVercelErrorLines,
   queryVercelLogs,
+  type VercelTarget,
 } from "./adapters/vercel-adapter";
-import type { ConnectionTestResult, LogEntry, LogLevel, LogQuery } from "./types";
-import type { RenderTarget } from "./adapters/render-adapter";
-import type { VercelTarget } from "./adapters/vercel-adapter";
+import type { Connection, ConnectionTestResult, LogEntry, LogLevel, LogQuery } from "./types";
 
 export * from "./types";
 export { parseGcpTarget } from "./adapters/gcp-adapter";
-export { parseVercelTarget } from "./adapters/vercel-adapter";
-export { parseRenderTarget } from "./adapters/render-adapter";
 
 /**
- * Providers whose logs are read with one token and one resource ID (Vercel, Render). GCP is
- * different (key file, several platforms), so it has its own branches below. To add another
- * provider like these, write its adapter and add an entry here.
+ * Every provider except GCP reads logs through an entry in this table. GCP is different (key
+ * file, several platforms), so it has its own branches below. To add a provider: write its
+ * adapter, add its platform to the schema, and add an entry here.
  */
-type TokenProvider = Exclude<IntegrationProvider, "gcp">;
-interface TokenAdapter {
+type ExternalProvider = Exclude<IntegrationProvider, "gcp">;
+interface ExternalAdapter {
   label: string;
-  /** What the token is called in messages. */
+  /** What the secret is called in messages. */
   credentialName: string;
   parseTarget(config: unknown): PlatformConfig;
-  queryLogs(token: string, target: PlatformConfig, query: LogQuery): Promise<LogEntry[]>;
-  queryErrorLines(token: string, target: PlatformConfig, start: Date): Promise<LogEntry[]>;
-  /** Throws if the token can't reach the resource; returns the resource's name. */
-  check(token: string, resourceId: string): Promise<string>;
+  queryLogs(connection: Connection, target: PlatformConfig, query: LogQuery): Promise<LogEntry[]>;
+  queryErrorLines(connection: Connection, target: PlatformConfig, start: Date): Promise<LogEntry[]>;
+  /** The saved connection works. Throws if not; returns what it reached. */
+  checkConnection(connection: Connection): Promise<string>;
+  /** A service's settings work with the connection. Throws if not; returns what it reached. */
+  checkTarget(connection: Connection, target: PlatformConfig): Promise<string>;
 }
 
-const TOKEN_ADAPTERS: Record<TokenProvider, TokenAdapter> = {
+/** Vercel and Render store the project / service ID on the connection itself. */
+const connectionResourceId = (connection: Connection) => String(connection.publicConfig.projectId ?? "");
+
+const EXTERNAL_ADAPTERS: Record<ExternalProvider, ExternalAdapter> = {
   vercel: {
     label: "Vercel",
     credentialName: "access token",
     parseTarget: parseVercelTarget,
-    queryLogs: (token, target, query) => queryVercelLogs(token, target as VercelTarget, query),
-    queryErrorLines: (token, target, start) => queryVercelErrorLines(token, target as VercelTarget, start),
-    check: checkVercelAccess,
+    queryLogs: (c, target, query) => queryVercelLogs(c.secret, target as VercelTarget, query),
+    queryErrorLines: (c, target, start) => queryVercelErrorLines(c.secret, target as VercelTarget, start),
+    checkConnection: async (c) => `Vercel project "${await checkVercelAccess(c.secret, connectionResourceId(c))}"`,
+    checkTarget: async (c, target) => `Vercel project "${await checkVercelAccess(c.secret, target.projectId)}"`,
   },
   render: {
     label: "Render",
     credentialName: "API key",
     parseTarget: parseRenderTarget,
-    queryLogs: (token, target, query) => queryRenderLogs(token, target as RenderTarget, query),
-    queryErrorLines: (token, target, start) => queryRenderErrorLines(token, target as RenderTarget, start),
-    check: checkRenderAccess,
+    queryLogs: (c, target, query) => queryRenderLogs(c.secret, target as RenderTarget, query),
+    queryErrorLines: (c, target, start) => queryRenderErrorLines(c.secret, target as RenderTarget, start),
+    checkConnection: async (c) => `Render service "${await checkRenderAccess(c.secret, connectionResourceId(c))}"`,
+    checkTarget: async (c, target) => `Render service "${await checkRenderAccess(c.secret, target.projectId)}"`,
+  },
+  aws: {
+    label: "AWS",
+    credentialName: "secret access key",
+    parseTarget: parseLambdaTarget,
+    queryLogs: (c, target, query) => queryLambdaLogs(c, target as LambdaTarget, query),
+    queryErrorLines: (c, target, start) => queryLambdaErrorLines(c, target as LambdaTarget, start),
+    checkConnection: checkAwsConnection,
+    checkTarget: (c, target) => checkLambdaTarget(c, target as LambdaTarget),
+  },
+  cloudflare: {
+    label: "Cloudflare",
+    credentialName: "API token",
+    parseTarget: parseCloudflareTarget,
+    queryLogs: (c, target, query) => queryCloudflareLogs(c, target as CloudflareTarget, query),
+    queryErrorLines: (c, target, start) => queryCloudflareErrorLines(c, target as CloudflareTarget, start),
+    checkConnection: checkCloudflareConnection,
+    checkTarget: (c, target) => checkCloudflareTarget(c, target as CloudflareTarget),
+  },
+  ssh: {
+    label: "VPS",
+    credentialName: "private key",
+    parseTarget: parseVpsTarget,
+    queryLogs: (c, target, query) => querySshLogs(c, target as VpsTarget, query),
+    queryErrorLines: (c, target, start) => querySshErrorLines(c, target as VpsTarget, start),
+    checkConnection: checkSshConnection,
+    checkTarget: (c, target) => checkSshTarget(c, target as VpsTarget),
   },
 };
 
-function tokenAdapterOf(provider: IntegrationProvider): TokenAdapter | null {
-  return provider === "gcp" ? null : TOKEN_ADAPTERS[provider];
+function externalAdapterOf(provider: IntegrationProvider): ExternalAdapter | null {
+  return provider === "gcp" ? null : EXTERNAL_ADAPTERS[provider];
 }
 
-/** Validates a service's platform and its settings (GCP, Vercel or Render). */
+/** Validates a service's platform and its settings. */
 export function parsePlatformTarget(platform: unknown, config: unknown): PlatformConfig {
-  return tokenAdapterOf(providerOf(platform))?.parseTarget(config) ?? parseGcpTarget(platform, config);
+  return externalAdapterOf(providerOf(platform))?.parseTarget(config) ?? parseGcpTarget(platform, config);
 }
 
 /** Which kind of connection a platform's logs are read with. */
@@ -110,7 +172,7 @@ export interface ServiceLogsQuery {
   limit?: number;
 }
 
-/** Reads a registered service's logs (Google Cloud Logging, Vercel or Render), newest first. */
+/** Reads a registered service's logs (Google Cloud Logging, Vercel, Render, Lambda, Cloudflare or a VPS), newest first. */
 export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntry[]> {
   const end = query.end ?? new Date();
   const start = query.start ?? new Date(end.getTime() - TAIL_WINDOW_MS);
@@ -120,7 +182,7 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
 
   const service = await findService(query.orgId, query.service);
   const target = parsePlatformTarget(service.platform, service.platformConfig);
-  const credential = await loadCredential(query.orgId, service.integrationId, providerOf(target.platform));
+  const connection = await loadConnection(query.orgId, service.integrationId, providerOf(target.platform));
   const logQuery = {
     start,
     end,
@@ -129,12 +191,12 @@ export async function queryServiceLogs(query: ServiceLogsQuery): Promise<LogEntr
     limit: clampLimit(query.limit),
   };
 
-  const adapter = tokenAdapterOf(providerOf(target.platform));
+  const adapter = externalAdapterOf(providerOf(target.platform));
   if (adapter) {
-    const logs = await adapter.queryLogs(credential, target, logQuery);
+    const logs = await adapter.queryLogs(connection, target, logQuery);
     return logs.map((log) => ({ ...log, service: service.name }));
   }
-  return queryGcpLogs(credential, target as GcpTarget, logQuery);
+  return queryGcpLogs(connection.secret, target as GcpTarget, logQuery);
 }
 
 /**
@@ -151,11 +213,11 @@ export async function readErrorLines(
 
   for (const group of groupByConnectionAndProject(services)) {
     try {
-      const credential = await loadCredential(orgId, group.integrationId, group.provider);
-      const adapter = tokenAdapterOf(group.provider);
+      const connection = await loadConnection(orgId, group.integrationId, group.provider);
+      const adapter = externalAdapterOf(group.provider);
       if (adapter) {
         // One resource per target: read it once and share the lines among its services.
-        const lines = await adapter.queryErrorLines(credential, group.services[0]!.target, start);
+        const lines = await adapter.queryErrorLines(connection, group.services[0]!.target, start);
         console.log(`[Monitor] Read ${lines.length} error lines for ${adapter.label} ${group.projectId} (org ${orgId})`);
         for (const service of group.services) {
           linesByService.set(service.id, lines.map((line) => ({ ...line, service: service.name })));
@@ -163,7 +225,7 @@ export async function readErrorLines(
         continue;
       }
       const targets = group.services.map((service) => service.target as GcpTarget);
-      const lines = await queryGcpErrorLines(credential, group.projectId, targets, start);
+      const lines = await queryGcpErrorLines(connection.secret, group.projectId, targets, start);
       console.log(`[Monitor] Read ${lines.flat().length} error lines for project ${group.projectId} (org ${orgId})`);
       group.services.forEach((service, i) => linesByService.set(service.id, lines[i] ?? []));
     } catch (err) {
@@ -189,7 +251,8 @@ function groupByConnectionAndProject(services: OpsService[]): ServiceGroup[] {
     if (!service.platformConfig) continue; // saved before logs were set up
     const target = parsePlatformTarget(service.platform, service.platformConfig);
     const provider = providerOf(target.platform);
-    const key = `${provider}/${service.integrationId ?? "default"}/${target.projectId}`;
+    const region = "region" in target ? (target.region ?? "") : "";
+    const key = `${provider}/${service.integrationId ?? "default"}/${target.projectId}/${region}`;
     const group = groups.get(key) ?? {
       provider,
       integrationId: service.integrationId,
@@ -209,15 +272,15 @@ export async function testServiceConnection(
   target: PlatformConfig
 ): Promise<ConnectionTestResult> {
   return toTestResult(async () => {
-    const credential = await loadCredential(orgId, integrationId, providerOf(target.platform));
-    const adapter = tokenAdapterOf(providerOf(target.platform));
+    const connection = await loadConnection(orgId, integrationId, providerOf(target.platform));
+    const adapter = externalAdapterOf(providerOf(target.platform));
     if (adapter) {
-      const name = await adapter.check(credential, target.projectId);
-      return `Connected to ${adapter.label} "${name}".`;
+      const reached = await adapter.checkTarget(connection, target);
+      return `Connected to ${reached}.`;
     }
     const end = new Date();
     const start = new Date(end.getTime() - 60 * 60_000);
-    const logs = await queryGcpLogs(credential, target as GcpTarget, { start, end, limit: 1 });
+    const logs = await queryGcpLogs(connection.secret, target as GcpTarget, { start, end, limit: 1 });
 
     if (logs.length > 0) return "Connected. Found recent logs for this service.";
     const fields = target.platform === "cloud_run" ? "service name and region" : "instance name and zone";
@@ -237,10 +300,10 @@ export async function testIntegrationConnection(
 
   const projectId = String(row.publicConfig.projectId ?? "");
   const result = await toTestResult(async () => {
-    const adapter = tokenAdapterOf(row.provider);
+    const adapter = externalAdapterOf(row.provider);
     if (adapter) {
-      const name = await adapter.check(requireKey(row), projectId);
-      return `Connected. The ${adapter.credentialName} can access ${adapter.label} "${name}".`;
+      const reached = await adapter.checkConnection(toConnection(row));
+      return `Connected. The ${adapter.credentialName} works for ${reached}.`;
     }
     await checkGcpAccess(requireKey(row), projectId);
     return `Connected. The key can read logs in project "${projectId}".`;
@@ -274,12 +337,12 @@ async function findService(orgId: string, name: string) {
  * The decrypted key or token of the service's connection, or of the org's default one for the
  * provider. A connection of another provider (a GCP key on a Vercel service) is refused.
  */
-async function loadCredential(
+async function loadConnection(
   orgId: string,
   integrationId: string | null,
   provider: IntegrationProvider
-): Promise<string> {
-  const adapter = tokenAdapterOf(provider);
+): Promise<Connection> {
+  const adapter = externalAdapterOf(provider);
   const integration = integrationId
     ? await getOrgIntegrationWithSecret(orgId, integrationId)
     : await findDefaultOrgIntegration(orgId, provider);
@@ -295,14 +358,18 @@ async function loadCredential(
       `Connection "${integration.name}" is a ${integration.provider} connection, but this service needs a ${provider} one.`
     );
   }
-  return requireKey(integration);
+  return toConnection(integration);
+}
+
+function toConnection(integration: OrgIntegration): Connection {
+  return { secret: requireKey(integration), publicConfig: integration.publicConfig ?? {} };
 }
 
 function requireKey(integration: OrgIntegration): string {
   const secret = decryptIntegrationSecret(integration);
   if (!secret) {
     throw new InvalidInputError(
-      `Connection "${integration.name}" has no ${tokenAdapterOf(integration.provider)?.credentialName ?? "service account key"}. Update it in Settings → Integrations.`
+      `Connection "${integration.name}" has no ${externalAdapterOf(integration.provider)?.credentialName ?? "service account key"} saved. Update it in Settings → Integrations.`
     );
   }
   return secret;

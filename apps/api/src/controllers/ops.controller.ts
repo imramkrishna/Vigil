@@ -38,7 +38,7 @@ export async function listServicesController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/services — Create or update a service and where its logs live (GCP, Vercel or Render)
+// POST /api/ops/services — Create or update a service and where its logs live (GCP, Vercel, Render, Lambda, Cloudflare or a VPS)
 export async function upsertServiceController(req: Request, res: Response) {
   try {
     const { orgId } = req.auth!;
@@ -153,9 +153,24 @@ export async function listIntegrationsController(req: Request, res: Response) {
   }
 }
 
-// POST /api/ops/integrations — Save a GCP service account key, or a Vercel access token / Render API key
-// (admin/lead only), then test it. Body: { provider?: "gcp" | "vercel" | "render", name, projectId,
-// serviceAccountKey (gcp) | accessToken (vercel, render) }
+/** The public fields and secret from a create/update body. Older clients send the named fields. */
+function readConnectionBody(body: {
+  projectId?: string;
+  config?: Record<string, unknown>;
+  secret?: string;
+  serviceAccountKey?: string;
+  accessToken?: string;
+}) {
+  return {
+    config: { ...(body.projectId ? { projectId: body.projectId } : {}), ...(body.config ?? {}) },
+    secret: body.secret ?? body.serviceAccountKey ?? body.accessToken ?? "",
+  };
+}
+
+// POST /api/ops/integrations — Save a connection (admin/lead only), then test it.
+// Body: { provider?: "gcp" | "vercel" | "render" | "aws" | "cloudflare" | "ssh", name,
+//         config: { …public fields }, secret } (projectId / serviceAccountKey / accessToken
+//         are still accepted for GCP, Vercel and Render)
 export async function createIntegrationController(req: Request, res: Response) {
   try {
     const { orgId, userId } = req.auth!;
@@ -163,6 +178,8 @@ export async function createIntegrationController(req: Request, res: Response) {
       provider?: string;
       name?: string;
       projectId?: string;
+      config?: Record<string, unknown>;
+      secret?: string;
       serviceAccountKey?: string;
       accessToken?: string;
     };
@@ -170,13 +187,9 @@ export async function createIntegrationController(req: Request, res: Response) {
       throw new InvalidInputError(`Provider must be one of: ${INTEGRATION_PROVIDERS.join(", ")}.`);
     }
     const provider = (body.provider ?? "gcp") as IntegrationProvider;
-    const secret = provider === "gcp" ? body.serviceAccountKey : body.accessToken;
-    if (!body.name?.trim() || !body.projectId?.trim() || !secret?.trim()) {
-      throw new InvalidInputError(
-        provider === "gcp"
-          ? "Name, project ID and service account key are required."
-          : `Name, ${provider === "render" ? "service ID and API key" : "project ID and access token"} are required.`
-      );
+    const { config, secret } = readConnectionBody(body);
+    if (!body.name?.trim() || !secret.trim()) {
+      throw new InvalidInputError("A name and the credentials are required.");
     }
 
     const created = await createOrgIntegration({
@@ -184,7 +197,7 @@ export async function createIntegrationController(req: Request, res: Response) {
       createdBy: userId,
       provider,
       name: body.name,
-      projectId: body.projectId,
+      config,
       secret,
     });
     const { result, integration } = await testIntegrationConnection(orgId, created.id);
@@ -194,8 +207,8 @@ export async function createIntegrationController(req: Request, res: Response) {
   }
 }
 
-// PATCH /api/ops/integrations/:id — Rename a connection, change its project ID, or replace its
-// access token / service account key (admin/lead only), then re-test it.
+// PATCH /api/ops/integrations/:id — Rename a connection, change its public fields, or replace
+// its secret (admin/lead only), then re-test it. Blank fields are kept as they are.
 export async function updateIntegrationController(req: Request, res: Response) {
   try {
     const { orgId } = req.auth!;
@@ -206,16 +219,19 @@ export async function updateIntegrationController(req: Request, res: Response) {
     const body = req.body as {
       name?: string;
       projectId?: string;
+      config?: Record<string, unknown>;
+      secret?: string;
       serviceAccountKey?: string;
       accessToken?: string;
     };
+    const { config, secret } = readConnectionBody(body);
 
     const updated = await updateOrgIntegration({
       orgId,
       integrationId: id,
       name: body.name,
-      projectId: body.projectId,
-      secret: body.accessToken || body.serviceAccountKey,
+      config,
+      secret,
     });
     if (!updated) {
       res.status(404).json({ error: "Integration not found." });

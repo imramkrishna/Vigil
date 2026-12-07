@@ -1,7 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { CircleCheck, CircleDashed, Cloud, LoaderCircle, Rocket, Triangle, User } from "lucide-react";
+import {
+  CircleCheck,
+  CircleDashed,
+  Cloud,
+  Flame,
+  LoaderCircle,
+  Rocket,
+  Terminal,
+  Triangle,
+  User,
+  Zap,
+} from "lucide-react";
 import { GitHubIcon } from "@/components/Icons";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
@@ -10,13 +21,18 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { connectGitHubAccount, type AuthUser } from "@/lib/api";
 import { IntegrationsSettingsPanel } from "./ops/IntegrationsSettingsPanel";
 
-type Section = "profile" | "gcp" | "vercel" | "render";
+import type { IntegrationProvider } from "@/types/vigil";
+
+type Section = "profile" | IntegrationProvider;
 
 const SECTIONS = [
   { value: "profile" as const, label: "Profile", icon: User },
   { value: "gcp" as const, label: "Google Cloud", icon: Cloud },
   { value: "vercel" as const, label: "Vercel", icon: Triangle },
   { value: "render" as const, label: "Render", icon: Rocket },
+  { value: "aws" as const, label: "AWS Lambda", icon: Zap },
+  { value: "cloudflare" as const, label: "Cloudflare", icon: Flame },
+  { value: "ssh" as const, label: "VPS (SSH)", icon: Terminal },
 ];
 
 const ROLE_LABEL: Record<AuthUser["role"], string> = {

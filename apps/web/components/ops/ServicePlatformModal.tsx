@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Cloud,
+  Flame,
   GitBranch,
   Hash,
   LoaderCircle,
@@ -15,8 +16,10 @@ import {
   Plus,
   Rocket,
   Server,
+  Terminal,
   Triangle,
   Users,
+  Zap,
 } from "lucide-react";
 import { GitHubIcon } from "@/components/Icons";
 import { Field, Select, TextInput } from "@/components/ui/form";
@@ -31,19 +34,50 @@ import {
   type ServiceRow,
 } from "@/lib/api";
 import { parseRepoSlug } from "@/lib/github";
-import type { DeploymentPlatform, OrgIntegrationRow, PlatformConfig } from "@/types/vigil";
+import type { DeploymentPlatform, IntegrationProvider, OrgIntegrationRow, PlatformConfig } from "@/types/vigil";
 
 const PLATFORMS = [
   { value: "cloud_run" as const, label: "Cloud Run", icon: Cloud },
   { value: "gcp_vm" as const, label: "GCP VM", icon: Server },
   { value: "vercel" as const, label: "Vercel", icon: Triangle },
   { value: "render" as const, label: "Render", icon: Rocket },
+  { value: "lambda" as const, label: "AWS Lambda", icon: Zap },
+  { value: "cloudflare_worker" as const, label: "Cloudflare", icon: Flame },
+  { value: "vps" as const, label: "VPS (SSH)", icon: Terminal },
 ];
 
 /** Platforms that need only a connection: its project or service ID comes from there. */
-const CONNECTION_ONLY = ["vercel", "render"];
-const PROVIDER_LABELS = { cloud_run: "GCP", gcp_vm: "GCP", vercel: "Vercel", render: "Render" } as const;
-const SETTINGS_TAB = { cloud_run: "Google Cloud", gcp_vm: "Google Cloud", vercel: "Vercel", render: "Render" } as const;
+const CONNECTION_ONLY: DeploymentPlatform[] = ["vercel", "render"];
+
+const PLATFORM_PROVIDER: Record<DeploymentPlatform, IntegrationProvider> = {
+  cloud_run: "gcp",
+  gcp_vm: "gcp",
+  vercel: "vercel",
+  render: "render",
+  lambda: "aws",
+  cloudflare_worker: "cloudflare",
+  vps: "ssh",
+};
+
+const PROVIDER_LABELS: Record<DeploymentPlatform, string> = {
+  cloud_run: "GCP",
+  gcp_vm: "GCP",
+  vercel: "Vercel",
+  render: "Render",
+  lambda: "AWS",
+  cloudflare_worker: "Cloudflare",
+  vps: "VPS (SSH)",
+};
+
+const SETTINGS_TAB: Record<DeploymentPlatform, string> = {
+  cloud_run: "Google Cloud",
+  gcp_vm: "Google Cloud",
+  vercel: "Vercel",
+  render: "Render",
+  lambda: "AWS Lambda",
+  cloudflare_worker: "Cloudflare",
+  vps: "VPS (SSH)",
+};
 
 type ConfigKey = "projectId" | "serviceName" | "region" | "instanceName" | "zone";
 
@@ -53,9 +87,10 @@ interface ConfigField {
   placeholder: string;
   icon: ComponentType<{ className?: string }>;
   optional?: boolean;
+  hint?: string;
 }
 
-/** The fields each platform needs to find its logs in Cloud Logging. */
+/** The fields each platform needs to locate its logs. */
 const PLATFORM_FIELDS: Record<DeploymentPlatform, ConfigField[]> = {
   cloud_run: [
     { key: "projectId", label: "Project ID", placeholder: "my-gcp-production", icon: Boxes },
@@ -69,6 +104,28 @@ const PLATFORM_FIELDS: Record<DeploymentPlatform, ConfigField[]> = {
   ],
   vercel: [],
   render: [],
+  lambda: [
+    { key: "projectId", label: "Function name", placeholder: "checkout-api", icon: Zap },
+    { key: "region", label: "Region", placeholder: "Default from connection", icon: MapPin, optional: true },
+  ],
+  cloudflare_worker: [
+    {
+      key: "projectId",
+      label: "Worker script name",
+      placeholder: "checkout-worker",
+      icon: Flame,
+      hint: "Requires Workers Logs enabled ([observability] enabled = true in wrangler.toml).",
+    },
+  ],
+  vps: [
+    {
+      key: "projectId",
+      label: "Systemd unit or log file",
+      placeholder: "checkout-api or /var/log/app/error.log",
+      icon: Terminal,
+      hint: "Enter a systemd service name (read with journalctl) or an absolute log file path.",
+    },
+  ],
 };
 
 const EMPTY_CONFIG: Record<ConfigKey, string> = {
@@ -97,10 +154,30 @@ function toConfigFields(config: PlatformConfig | null | undefined): Record<Confi
       zone: config.zone ?? "",
     };
   }
-  if (config?.platform === "vercel" || config?.platform === "render") {
+  if (config?.platform === "lambda") {
+    return {
+      ...EMPTY_CONFIG,
+      projectId: config.projectId,
+      region: config.region ?? "",
+    };
+  }
+  if (
+    config?.platform === "vercel" ||
+    config?.platform === "render" ||
+    config?.platform === "cloudflare_worker" ||
+    config?.platform === "vps"
+  ) {
     return { ...EMPTY_CONFIG, projectId: config.projectId };
   }
   return EMPTY_CONFIG;
+}
+
+function connectionDetail(integration: OrgIntegrationRow): string {
+  const c = integration.publicConfig;
+  if (integration.provider === "aws") return c.region ?? c.accessKeyId ?? "";
+  if (integration.provider === "cloudflare") return c.accountId ? `${c.accountId.slice(0, 8)}…` : "";
+  if (integration.provider === "ssh") return c.host ? `${c.username}@${c.host}` : "";
+  return c.projectId ?? "";
 }
 
 function toTier(tier: number | undefined): 1 | 2 | 3 {
@@ -113,7 +190,7 @@ interface ServicePlatformModalProps {
   onClose: () => void;
 }
 
-/** Adds or edits a service: its repository, owner, and where its logs live in GCP. */
+/** Adds or edits a service: its repository, owner, and where its logs live. */
 export function ServicePlatformModal({ service, onClose }: ServicePlatformModalProps) {
   const saved = service?.platformConfig;
   const [name, setName] = useState(service?.name ?? "");
@@ -142,14 +219,14 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
 
   const repoSlug = parseRepoSlug(repoUrl);
   const connectionOnly = CONNECTION_ONLY.includes(platform);
-  const provider = platform === "vercel" || platform === "render" ? platform : "gcp";
+  const provider = PLATFORM_PROVIDER[platform];
   const providerLabel = PROVIDER_LABELS[platform];
   const providerIntegrations = integrations.filter((i) => i.provider === provider);
   /** The connection a Vercel/Render service uses: the one picked, else the first of that provider. */
-  const vercelIntegration = connectionOnly
+  const pickedConnection = connectionOnly
     ? (providerIntegrations.find((i) => i.id === integrationId) ?? providerIntegrations[0])
     : undefined;
-  const effectiveIntegrationId = connectionOnly ? (vercelIntegration?.id ?? "") : integrationId;
+  const effectiveIntegrationId = connectionOnly ? (pickedConnection?.id ?? "") : integrationId;
 
   const handleRepoChange = (value: string) => {
     setRepoUrl(value);
@@ -157,11 +234,21 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
     if (repoName && !name.trim()) setName(repoName);
   };
 
+  const handlePlatformChange = (next: DeploymentPlatform) => {
+    const sameProvider = PLATFORM_PROVIDER[next] === PLATFORM_PROVIDER[platform];
+    setPlatform(next);
+    if (!sameProvider) {
+      setIntegrationId(saved?.platform === next ? (service?.integrationId ?? "") : "");
+      setConfig(saved?.platform === next ? toConfigFields(saved) : EMPTY_CONFIG);
+    }
+    setTestResult(null);
+  };
+
   /** The current platform's filled-in fields. */
   const platformConfig = () => {
     const filled: Record<string, string> = {};
     if (connectionOnly) {
-      const projectId = vercelIntegration?.publicConfig.projectId ?? config.projectId;
+      const projectId = pickedConnection?.publicConfig.projectId ?? config.projectId;
       if (projectId) filled.projectId = projectId.trim();
       return filled;
     }
@@ -218,13 +305,17 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
     }
   };
 
+  const fields = PLATFORM_FIELDS[platform];
+  const fieldsGrid =
+    fields.length === 1 ? "grid-cols-1" : fields.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-3";
+
   return (
     <Modal
       title={service ? `Edit ${service.name}` : "Add service"}
       description={
         service
           ? "Update where this service's logs and code live."
-          : "Link a service to its repository and its Google Cloud, Vercel or Render logs."
+          : "Link a service to its repository and where its logs live."
       }
       icon={Server}
       size="lg"
@@ -329,11 +420,8 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
             label="Platform"
             options={PLATFORMS}
             value={platform}
-            onChange={(next) => {
-              setPlatform(next);
-              setIntegrationId("");
-              setTestResult(null);
-            }}
+            onChange={handlePlatformChange}
+            size="sm"
           />
 
           <Field
@@ -349,33 +437,47 @@ export function ServicePlatformModal({ service, onClose }: ServicePlatformModalP
             >
               {!connectionOnly && (
                 <option value="">
-                  {providerIntegrations.length > 0 ? "Default connection" : "No GCP connection yet"}
+                  {providerIntegrations.length > 0 ? "Default connection" : `No ${providerLabel} connection yet`}
                 </option>
               )}
-              {connectionOnly && providerIntegrations.length === 0 && <option value="">No {providerLabel} connection yet</option>}
-              {providerIntegrations.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name}
-                  {i.publicConfig.projectId ? ` (${i.publicConfig.projectId})` : ""}
-                </option>
-              ))}
+              {connectionOnly && providerIntegrations.length === 0 && (
+                <option value="">No {providerLabel} connection yet</option>
+              )}
+              {providerIntegrations.map((i) => {
+                const detail = connectionDetail(i);
+                return (
+                  <option key={i.id} value={i.id}>
+                    {i.name}
+                    {detail ? ` (${detail})` : ""}
+                  </option>
+                );
+              })}
             </Select>
           </Field>
 
-          <div key={platform} className={`dash-fade grid gap-4 sm:grid-cols-3 ${connectionOnly ? "hidden" : ""}`}>
-            {PLATFORM_FIELDS[platform].map((field) => (
-              <Field key={field.key} label={field.label} htmlFor={`svc-${field.key}`} optional={field.optional}>
-                <TextInput
-                  id={`svc-${field.key}`}
-                  icon={field.icon}
-                  required={!field.optional}
-                  value={config[field.key]}
-                  onChange={(e) => setConfig((c) => ({ ...c, [field.key]: e.target.value }))}
-                  placeholder={field.placeholder}
-                />
-              </Field>
-            ))}
-          </div>
+          {!connectionOnly && (
+            <div key={platform} className={`dash-fade grid gap-4 ${fieldsGrid}`}>
+              {fields.map((field) => (
+                <Field
+                  key={field.key}
+                  label={field.label}
+                  htmlFor={`svc-${field.key}`}
+                  optional={field.optional}
+                  hint={field.hint}
+                >
+                  <TextInput
+                    id={`svc-${field.key}`}
+                    icon={field.icon}
+                    required={!field.optional}
+                    value={config[field.key]}
+                    onChange={(e) => setConfig((c) => ({ ...c, [field.key]: e.target.value }))}
+                    placeholder={field.placeholder}
+                    aria-describedby={field.hint ? `svc-${field.key}-hint` : undefined}
+                  />
+                </Field>
+              ))}
+            </div>
+          )}
 
           <div className="space-y-3">
             <button

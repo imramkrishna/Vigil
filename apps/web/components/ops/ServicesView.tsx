@@ -4,18 +4,21 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   Cloud,
+  Flame,
   GitBranch,
   Hash,
   Pencil,
   Plus,
+  Rocket,
   Search,
   SearchX,
   Server,
+  Terminal,
   Trash2,
-  Rocket,
   Triangle,
   TriangleAlert,
   Users,
+  Zap,
 } from "lucide-react";
 import { GitHubIcon } from "@/components/Icons";
 import { ServicePlatformModal } from "@/components/ops/ServicePlatformModal";
@@ -64,6 +67,33 @@ function runtimeOf(config: PlatformConfig | null) {
       resource: "Web service",
       location: undefined,
       projectId: config.projectId,
+    };
+  }
+  if (config?.platform === "lambda") {
+    return {
+      icon: Zap,
+      label: "AWS Lambda",
+      resource: config.projectId,
+      location: config.region,
+      projectId: undefined,
+    };
+  }
+  if (config?.platform === "cloudflare_worker") {
+    return {
+      icon: Flame,
+      label: "Cloudflare Worker",
+      resource: config.projectId,
+      location: undefined,
+      projectId: undefined,
+    };
+  }
+  if (config?.platform === "vps") {
+    return {
+      icon: Terminal,
+      label: "VPS (SSH)",
+      resource: config.projectId,
+      location: undefined,
+      projectId: undefined,
     };
   }
   return null;
@@ -127,10 +157,14 @@ function ServiceItem({ service, onEdit, onDelete }: ServiceItemProps) {
                 <span>{runtime.location}</span>
               </>
             )}
-            <Separator />
-            <span className="font-mono text-[12px] text-subtle" title="Google Cloud project">
-              {runtime.projectId}
-            </span>
+            {runtime.projectId && (
+              <>
+                <Separator />
+                <span className="font-mono text-[12px] text-subtle">
+                  {runtime.projectId}
+                </span>
+              </>
+            )}
           </p>
         ) : (
           <Badge tone="warning" icon={TriangleAlert}>
@@ -299,7 +333,7 @@ export function ServicesView() {
             <EmptyState
               icon={Server}
               title="No services yet"
-              description="Add a service so Vigil can read its logs in Google Cloud and the commits behind each deploy."
+              description="Add a service so Vigil can read its logs and the commits behind each deploy."
               action={addButton}
             />
           ) : visible.length === 0 ? (

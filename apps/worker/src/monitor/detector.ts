@@ -17,6 +17,10 @@ const CRASH_SIGNATURES = [
   { label: "out of memory", pattern: /Memory limit of .+ exceeded|OutOfMemoryError|JavaScript heap out of memory/i },
   { label: "container exited", pattern: /Container called exit/i },
   { label: "panic", pattern: /\bpanic:/ },
+  { label: "function timeout", pattern: /Task timed out after/i }, // AWS Lambda
+  { label: "runtime crash", pattern: /Runtime\.ExitError|Runtime exited with error/ }, // AWS Lambda
+  { label: "killed by the OS", pattern: /signal: killed|Out of memory: Kill(ed)? process|oom-kill/i }, // Lambda, VPS
+  { label: "worker exceeded limits", pattern: /exceeded (CPU|memory) limit/i }, // Cloudflare Workers
 ];
 
 /**
