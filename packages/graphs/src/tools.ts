@@ -33,6 +33,8 @@ const serviceParam = z
 
 const commitSha = z.string().regex(/^[0-9a-f]{7,40}$/i, "A commit SHA: 7–40 hex characters");
 
+// Optional tool arguments use `nullish` because models often send null for "not set".
+
 /**
  * Builds the agent's tools for one organization.
  * `orgId` is bound here (never chosen by the model), so a tool can only read
@@ -94,8 +96,8 @@ export function createVigilTools(orgId: string) {
     async ({ service, limit }) => {
       const max = limit ?? 5;
       const [dbRows, ghRows] = await Promise.all([
-        getRecentDeploys(orgId, service, max),
-        fetchGitHubDeploysForOrg(orgId, service, max),
+        getRecentDeploys(orgId, service ?? undefined, max),
+        fetchGitHubDeploysForOrg(orgId, service ?? undefined, max),
       ]);
       const combined = [...(ghRows as unknown as Row[]), ...(dbRows as unknown as Row[])].slice(
         0,
@@ -110,8 +112,8 @@ export function createVigilTools(orgId: string) {
       description:
         "List recent deploys and GitHub commits (sha, author, config diff, status). Omit `service` to see deploys across all services. Use when looking for a deployment change that caused a failure.",
       schema: z.object({
-        service: z.string().optional(),
-        limit: z.number().int().min(1).max(10).optional(),
+        service: z.string().nullish(),
+        limit: z.number().int().min(1).max(10).nullish(),
       }),
     },
   );
@@ -125,7 +127,7 @@ export function createVigilTools(orgId: string) {
   const fetchLiveLogsTool = tool(
     async ({ service, level, lines }) =>
       logsResult(
-        await queryServiceLogs({ orgId, service, level, limit: lines ?? 20 }),
+        await queryServiceLogs({ orgId, service, level: level ?? undefined, limit: lines ?? 20 }),
         "No log lines in the last 5 minutes.",
       ),
     {
@@ -134,8 +136,8 @@ export function createVigilTools(orgId: string) {
         "Fetch a service's latest log lines (last 5 minutes) from Google Cloud Logging. Use to inspect current errors, stack traces, or warnings after a deployment.",
       schema: z.object({
         service: serviceParam,
-        level: z.enum(LOG_LEVELS).optional(),
-        lines: z.number().int().min(1).max(100).optional(),
+        level: z.enum(LOG_LEVELS).nullish(),
+        lines: z.number().int().min(1).max(100).nullish(),
       }),
     },
   );
@@ -146,8 +148,8 @@ export function createVigilTools(orgId: string) {
         await queryServiceLogs({
           orgId,
           service,
-          level,
-          keyword,
+          level: level ?? undefined,
+          keyword: keyword ?? undefined,
           start: minutesAgo(sinceMinutes ?? 60),
           limit: limit ?? 25,
         }),
@@ -159,10 +161,10 @@ export function createVigilTools(orgId: string) {
         "Search a service's recent logs over a relative time window (sinceMinutes), filtered by severity level and keyword.",
       schema: z.object({
         service: serviceParam,
-        level: z.enum(LOG_LEVELS).optional(),
-        keyword: z.string().optional(),
-        sinceMinutes: z.number().int().min(1).max(1440).optional(),
-        limit: z.number().int().min(1).max(100).optional(),
+        level: z.enum(LOG_LEVELS).nullish(),
+        keyword: z.string().nullish(),
+        sinceMinutes: z.number().int().min(1).max(1440).nullish(),
+        limit: z.number().int().min(1).max(100).nullish(),
       }),
     },
   );
@@ -175,8 +177,8 @@ export function createVigilTools(orgId: string) {
           service,
           start: new Date(startTime),
           end: endTime ? new Date(endTime) : undefined,
-          level,
-          keyword,
+          level: level ?? undefined,
+          keyword: keyword ?? undefined,
           limit: limit ?? 50,
         }),
         `No log entries found for "${service}" between ${startTime} and ${endTime ?? "now"}.`,
@@ -188,17 +190,17 @@ export function createVigilTools(orgId: string) {
       schema: z.object({
         service: serviceParam,
         startTime: z.string().min(1).describe("ISO-8601 start timestamp"),
-        endTime: z.string().optional().describe("ISO-8601 end timestamp (defaults to now)"),
-        level: z.enum(LOG_LEVELS).optional(),
-        keyword: z.string().optional(),
-        limit: z.number().int().min(1).max(100).optional(),
+        endTime: z.string().nullish().describe("ISO-8601 end timestamp (defaults to now)"),
+        level: z.enum(LOG_LEVELS).nullish(),
+        keyword: z.string().nullish(),
+        limit: z.number().int().min(1).max(100).nullish(),
       }),
     },
   );
 
   const fetchCodeDiffTool = tool(
     async ({ service, sha, baseSha }) => {
-      const diff = await fetchGitHubCodeDiff({ orgId, serviceName: service, sha, baseSha });
+      const diff = await fetchGitHubCodeDiff({ orgId, serviceName: service, sha, baseSha: baseSha ?? undefined });
       collected.diffs.push(diff as unknown as Row);
       return wrapUntrusted("CODE", diff);
     },
@@ -212,7 +214,7 @@ export function createVigilTools(orgId: string) {
       schema: z.object({
         service: serviceParam,
         sha: commitSha.describe("The newest suspect commit"),
-        baseSha: commitSha.optional().describe("The last commit that worked (older than sha)"),
+        baseSha: commitSha.nullish().describe("The last commit that worked (older than sha)"),
       }),
     },
   );

@@ -13,8 +13,9 @@ const EvaluationOutputSchema = z.object({
   summary: z.string(),
   confidence: z.enum(["high", "medium", "low"]),
   hypotheses: z.array(HypothesisSchema),
-  suggestedFixes: z.array(SuggestedFixSchema),
-  citations: z.array(CitationSchema),
+  // `nullish`: models often send null for an empty field, which `optional` rejects.
+  suggestedFixes: z.array(SuggestedFixSchema.extend({ commandOrPatch: z.string().nullish() })),
+  citations: z.array(CitationSchema.extend({ sourceUrl: z.string().nullish() })),
 });
 
 export async function formHypotheses(
@@ -53,8 +54,14 @@ export async function formHypotheses(
     answer: result.summary,
     confidence: result.confidence,
     hypotheses: result.hypotheses,
-    suggestedFixes: result.suggestedFixes,
-    citations: result.citations,
+    suggestedFixes: result.suggestedFixes.map((fix) => ({
+      ...fix,
+      commandOrPatch: fix.commandOrPatch ?? undefined,
+    })),
+    citations: result.citations.map((citation) => ({
+      ...citation,
+      sourceUrl: citation.sourceUrl ?? undefined,
+    })),
     timeline: [
       `Evaluated failure: ${result.hypotheses.length} root-cause ${
         result.hypotheses.length === 1 ? "hypothesis" : "hypotheses"
